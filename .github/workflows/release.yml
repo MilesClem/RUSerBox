@@ -126,6 +126,7 @@ jobs:
             extra+=(--prerelease)
           fi
           gh release create "$tag" release-assets/* \
+            --repo "${GITHUB_REPOSITORY}" \
             --title "RUSerBox ${tag}" \
             --generate-notes \
             --verify-tag \
