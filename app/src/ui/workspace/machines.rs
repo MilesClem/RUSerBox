@@ -351,7 +351,7 @@ impl WorkspaceUi {
             return;
         };
         let response =
-            egui::Modal::new(egui::Id::new("forget_ssh_password")).show(ui.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("forget_ssh_password")).show(ui.ctx(), |ui| {
                 ui.heading("Forget saved SSH password?");
                 ui.label(&host.name);
                 ui.horizontal(|ui| {

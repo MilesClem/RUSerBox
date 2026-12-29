@@ -3,7 +3,7 @@
 The Linux Monitor exposes HTTP/JSON at `/api/v1`. The current protocol is 3,
 defined in `crates/protocol`. `GET /api/v1/health` is public and reports
 `protocol` and `min_client_protocol`. Other HTTP requests send
-`X-SBM-Protocol: 3`. A missing or older version receives HTTP 426 with
+`X-RUSerBox-Protocol: 3`. A missing or older version receives HTTP 426 with
 `client_too_old`. A malformed header receives HTTP 400 with `bad_protocol`.
 Health, OPTIONS and WebSocket upgrades are exempt. The HTTP request for a
 WebSocket ticket requires the version header.
@@ -14,7 +14,7 @@ The deployment binds plaintext HTTP to loopback. A non-loopback listener
 requires TLS. The one Monitor account receives an owner token at sign-in.
 Owner and watch tokens can read status, metrics, velocity, history and
 capabilities. An owner token is required for password changes, watch-token
-management and terminal tickets. [Deployment](BUILDING.md#independent-linux-monitor)
+management and terminal tickets. [Deployment](BUILDING.md#independent-linux-monitor-ruserbox-monitor)
 
 `GET /api/v1/capabilities` returns `version`, `platform`, `access`, `features`,
 `retention_days` and `oldest_sample`. It reports `terminal` in `features` when
@@ -73,7 +73,7 @@ samples, up to the 1,000 samples kept in memory.
 An owner requests a 30-second, single-use ticket with
 `POST /api/v1/ws-ticket` and `{"purpose":"terminal"}`, then upgrades
 `GET /api/v1/terminal/ws` with
-`Sec-WebSocket-Protocol: sbm-ticket.<ticket>`. Terminal access requires TLS
+`Sec-WebSocket-Protocol: ruserbox-ticket.<ticket>`. Terminal access requires TLS
 or a loopback peer and a usable service-account shell. Browser origins must
 match the request scheme and host. The PTY runs as the Monitor service account.
 

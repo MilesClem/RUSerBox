@@ -315,16 +315,6 @@ impl Context {
             eprintln!("could not free Vulkan allocation: {error}");
         }
     }
-
-    #[cfg(any(
-        target_os = "android",
-        all(test, target_os = "linux", feature = "sdf-validation")
-    ))]
-    pub(super) fn shared_allocator(
-        &self,
-    ) -> Arc<std::sync::Mutex<gpu_allocator::vulkan::Allocator>> {
-        self.allocator.as_ref().unwrap().clone()
-    }
 }
 
 impl Drop for Context {

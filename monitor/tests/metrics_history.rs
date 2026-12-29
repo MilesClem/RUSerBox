@@ -1,6 +1,6 @@
 use std::num::NonZeroU64;
 
-use server_box_monitor::metrics::{Aggregate, Error, HistoryQuery, MetricsStore, Reading, Stretch};
+use ruserbox_monitor::metrics::{Aggregate, Error, HistoryQuery, MetricsStore, Reading, Stretch};
 
 fn budget(rows: u64) -> NonZeroU64 {
     NonZeroU64::new(rows).unwrap()

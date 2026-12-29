@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use android_activity::AndroidApp;
-use egui::{Button, Context, Id, Label, ProgressBar, ScrollArea, Ui};
+use egui::{Button, Context, Id, Label, ProgressBar, ScrollArea, TextEdit, Ui};
+use ruserbox_remote::fs_entry::{EntryFilter, FileKind, format_bytes, format_permissions_str};
 use ruserbox_ssh::RemoteEntry;
 use tokio::runtime::Handle;
 
@@ -15,6 +16,7 @@ use crate::{
     },
 };
 
+#[path = "files_editor.rs"]
 mod editor;
 pub(super) use editor::FilesField;
 use editor::{Draft, Editor, NewEntry};
@@ -29,6 +31,9 @@ pub(super) struct FilesPane {
     connection: Connection,
     editor: Option<Editor>,
     error: Option<String>,
+    pub(super) filter_query: String,
+    pub(super) filter_preedit: Option<String>,
+    show_hidden: bool,
 }
 
 impl FilesPane {
@@ -42,6 +47,9 @@ impl FilesPane {
             connection,
             editor: None,
             error: None,
+            filter_query: String::new(),
+            filter_preedit: None,
+            show_hidden: false,
         }
     }
 
@@ -64,6 +72,14 @@ impl FilesPane {
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, app: &AndroidApp, runtime: &Handle) -> bool {
+        if self.filter_preedit.is_some()
+            && !ui
+                .ctx()
+                .memory(|memory| memory.has_focus(FilesField::Filter.id()))
+            && let Some(committed) = self.filter_preedit.take()
+        {
+            self.filter_query = committed;
+        }
         if let Connection::Preparing(pending) = &mut self.connection
             && let Some(prepared) = pending.take_result()
         {
@@ -83,6 +99,8 @@ impl FilesPane {
                 workspace,
                 &mut self.editor,
                 &mut self.error,
+                &mut self.filter_query,
+                &mut self.show_hidden,
                 app,
                 runtime,
             ),
@@ -99,7 +117,7 @@ fn can_close(workspace: &FileWorkspace) -> bool {
 }
 
 fn confirmation_id() -> Id {
-    Id::new("file-workspace-delete-confirmation")
+    Id::unique("file-workspace-delete-confirmation")
 }
 
 #[derive(Clone)]
@@ -109,11 +127,14 @@ struct ConfirmDelete {
 }
 
 /// Return false when the user closes the file workspace.
+#[allow(clippy::too_many_arguments)]
 fn show(
     ui: &mut Ui,
     workspace: &mut FileWorkspace,
     editor: &mut Option<Editor>,
     error: &mut Option<String>,
+    filter_query: &mut String,
+    show_hidden: &mut bool,
     app: &AndroidApp,
     runtime: &Handle,
 ) -> bool {
@@ -215,24 +236,50 @@ fn show(
     if let Some(progress) = view.progress {
         if let Some(total) = progress.total.filter(|total| *total > 0) {
             ui.add(
-                ProgressBar::new((progress.bytes as f64 / total as f64) as f32)
-                    .text(format!("{} of {} bytes", progress.bytes, total)),
+                ProgressBar::new((progress.bytes as f64 / total as f64) as f32).text(format!(
+                    "{} of {}",
+                    format_bytes(progress.bytes),
+                    format_bytes(total)
+                )),
             );
         } else {
-            ui.label(format!("{} bytes transferred", progress.bytes));
+            ui.label(format!("{} transferred", format_bytes(progress.bytes)));
         }
     }
     let Some(directory) = &view.directory else {
         return keep_open;
     };
     ui.add(Label::new(display_path(&directory.path)).truncate());
+    ui.horizontal_wrapped(|ui| {
+        ui.add(
+            TextEdit::singleline(filter_query)
+                .id(FilesField::Filter.id())
+                .hint_text("Filter (*, ?, smart-case)…"),
+        );
+        if !filter_query.is_empty() && ui.button("Clear").clicked() {
+            filter_query.clear();
+        }
+        ui.checkbox(show_hidden, "Dotfiles");
+    });
+    let filter = EntryFilter::new(filter_query, *show_hidden);
+    let visible: Vec<&RemoteEntry> = directory
+        .entries
+        .iter()
+        .filter(|entry| filter.matches_name(&entry.name))
+        .collect();
     if directory.incomplete {
         ui.label(format!(
-            "Showing {} entries within the directory limit",
+            "Showing {} of {} entries within the directory limit",
+            visible.len(),
             directory.entries.len()
         ));
     } else if directory.entries.is_empty() {
         ui.label("This directory is empty");
+    } else if visible.is_empty() {
+        ui.label(format!(
+            "No entries match ({} hidden or filtered)",
+            directory.entries.len()
+        ));
     }
     if !view.can_upload {
         ui.label("Create-only uploads require the server’s OpenSSH hard-link extension");
@@ -261,9 +308,10 @@ fn show(
         }
     }
     let row_height = ui.spacing().interact_size.y.max(28.0);
-    ScrollArea::vertical().show_rows(ui, row_height, directory.entries.len(), |ui, rows| {
+    ScrollArea::vertical().show_rows(ui, row_height, visible.len(), |ui, rows| {
         for index in rows {
-            let entry = &directory.entries[index];
+            let entry = visible[index];
+            let kind = FileKind::from_mode(entry.mode);
             ui.push_id(index, |ui| {
                 ui.horizontal(|ui| {
                     if entry.is_directory() {
@@ -317,12 +365,15 @@ fn show(
                             )
                         });
                     }
+                    ui.monospace(format_permissions_str(entry.mode));
                     if !entry.is_directory()
                         && let Some(size) = entry.size
                     {
-                        ui.label(format!("{size} B"));
+                        ui.weak(format_bytes(size));
                     }
-                    ui.add(Label::new(display_path(&entry.name)).truncate());
+                    let mut label = display_path(&entry.name);
+                    label.push_str(kind.indicator());
+                    ui.add(Label::new(label).truncate());
                 });
             });
         }

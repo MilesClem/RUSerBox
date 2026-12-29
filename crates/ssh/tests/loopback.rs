@@ -346,8 +346,9 @@ impl server::Handler for Peer {
             return session.channel_failure(ch);
         }
         if pty.flood_startup {
-            for _ in 0..100 {
-                session.data(ch, b"flood".as_slice())?;
+            static CHUNK: [u8; 16 * 1024] = [b'f'; 16 * 1024];
+            for _ in 0..70 {
+                session.data(ch, &CHUNK[..])?;
             }
         }
         session.data(ch, b"prefix ".as_slice())?;
@@ -446,12 +447,9 @@ impl Fixture {
             {
                 config.window_size = 1024;
             }
-            let config = server::Config {
-                keys: vec![key(seed)],
-                auth_rejection_time: Duration::ZERO,
-                auth_rejection_time_initial: Some(Duration::ZERO),
-                ..config
-            };
+            config.keys = vec![key(seed)];
+            config.auth_rejection_time = Duration::ZERO;
+            config.auth_rejection_time_initial = Some(Duration::ZERO);
             if let Ok(running) = server::run_stream(Arc::new(config), socket, handler).await {
                 let _ = running.await;
             }

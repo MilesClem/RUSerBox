@@ -1,6 +1,6 @@
 use std::os::unix::fs::PermissionsExt;
 
-use sbm_parser::{
+use ruserbox_remote::{
     libvirt::{GuestState, PowerAction},
     service::{ServiceAction, ServiceManagerType, ServiceScope, ServiceState},
 };
@@ -59,7 +59,7 @@ async fn openssh_server_admin_reads_status_lists_services_and_guests_and_runs_co
      [ "$3" = fixture-db ] && {{ echo 'dinitctl: service fixture-db failed to start' >&2; exit 1; }}
      exit 0 ;;
 esac"#,
-            log = sbm_parser::script::shell_quote_unix(log.to_str().unwrap())
+            log = ruserbox_remote::script::shell_quote_unix(log.to_str().unwrap())
         ),
     );
     // A fake virsh answering the overview script's five calls for one guest.
@@ -76,7 +76,7 @@ case "$1 $2 $3 $4" in
   domstats*) printf "Domain: 'web'\n  state.state=5\n  state.reason=1\n" ;;
   *) printf '%s\n' "$*" >> {log} ;;
 esac"#,
-            log = sbm_parser::script::shell_quote_unix(virsh_log.to_str().unwrap())
+            log = ruserbox_remote::script::shell_quote_unix(virsh_log.to_str().unwrap())
         ),
     );
     let script = dir.join("admin-fixture.sh");
@@ -84,9 +84,9 @@ esac"#,
         &script,
         format!(
             "PATH={}:$PATH XDG_RUNTIME_DIR={} XDG_CONFIG_HOME={}; export PATH XDG_RUNTIME_DIR XDG_CONFIG_HOME\nexec sh -c \"$SSH_ORIGINAL_COMMAND\"\n",
-            sbm_parser::script::shell_quote_unix(bin.to_str().unwrap()),
-            sbm_parser::script::shell_quote_unix(runtime.to_str().unwrap()),
-            sbm_parser::script::shell_quote_unix(dir.join("config").to_str().unwrap()),
+            ruserbox_remote::script::shell_quote_unix(bin.to_str().unwrap()),
+            ruserbox_remote::script::shell_quote_unix(runtime.to_str().unwrap()),
+            ruserbox_remote::script::shell_quote_unix(dir.join("config").to_str().unwrap()),
         ),
     )
     .unwrap();

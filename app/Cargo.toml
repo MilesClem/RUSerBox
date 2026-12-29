@@ -9,27 +9,26 @@ publish = false
 crate-type = ["cdylib"]
 
 [features]
-sdf-validation = ["dep:gpu-allocator", "dep:egui", "dep:egui-ash-renderer"]
+sdf-validation = ["dep:gpu-allocator", "dep:egui"]
 
 [dependencies]
+ruserbox-remote = { path = "../crates/remote" }
 ruserbox-ssh = { path = "../crates/ssh" }
 ruserbox-storage = { path = "../crates/storage" }
 ruserbox-terminal = { path = "../crates/terminal" }
-sbm_parser = { path = "../crates/sbm_parser" }
 tokio = { version = "1", features = ["macros", "sync", "time"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-android-activity = { version = "=0.6.1", features = ["native-activity"] }
+android-activity = { version = "0.6.2", features = ["native-activity"] }
 ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
-egui = { version = "=0.36.2", default-features = false, features = ["default_fonts"] }
-egui-ash-renderer = { version = "=0.13.0", default-features = false, features = ["gpu-allocator"] }
-getrandom = "0.3"
-gpu-allocator = { version = "=0.28.0", default-features = false, features = ["std", "vulkan"] }
+egui = { version = "0.38.1", default-features = false, features = ["default_fonts"] }
+getrandom = "0.4"
+gpu-allocator = { version = "0.28", default-features = false, features = ["std", "vulkan"] }
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "http1"] }
 hyper-util = { workspace = true, features = ["tokio"] }
-jni = "0.22.4"
+jni = "0.22.5"
 ndk-sys = "0.6"
 ruserbox-fonts = { path = "../crates/fonts" }
 ruserbox-protocol = { path = "../crates/protocol" }
@@ -49,25 +48,24 @@ zeroize = "1"
 ash = { version = "0.38", default-features = false, features = ["loaded", "std", "debug"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-egui = { version = "=0.36.2", default-features = false, features = ["default_fonts"], optional = true }
-egui-ash-renderer = { version = "=0.13.0", default-features = false, features = ["gpu-allocator"], optional = true }
-gpu-allocator = { version = "=0.28.0", default-features = false, features = ["std", "vulkan"], optional = true }
+egui = { version = "0.38.1", default-features = false, features = ["default_fonts"], optional = true }
+gpu-allocator = { version = "0.28", default-features = false, features = ["std", "vulkan"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-getrandom = "0.3"
+getrandom = "0.4"
 ruserbox-fonts = { path = "../crates/fonts" }
 x11-dl = "2.21"
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "net", "rt", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "rt-multi-thread", "time"] }
 toml_edit.workspace = true
 zeroize = "1"
 
 [package.metadata.android]
-package = "tech.lolli.toolbox"
+package = "dev.milesarch.ruserbox"
 build_targets = ["aarch64-linux-android"]
-assets = "../android/native-assets"
-resources = "../android/res"
-java_sources = "../android/java"
+assets = "assets"
+resources = "res"
+java_sources = "java"
 manifest_override = "AndroidManifest.xml"
 
 [package.metadata.android.sdk]
@@ -75,4 +73,4 @@ min_sdk_version = 33
 target_sdk_version = 36
 
 [[package.metadata.android.application.activity]]
-name = "tech.lolli.toolbox.NativeClientActivity"
+name = "dev.milesarch.ruserbox.NativeClientActivity"

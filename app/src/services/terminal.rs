@@ -20,12 +20,42 @@ use tokio::{
 };
 
 #[cfg(target_os = "android")]
+#[path = "terminal_input.rs"]
 pub(crate) mod android_input;
 #[cfg(any(
     target_os = "android",
     all(test, target_os = "linux", feature = "sdf-validation")
 ))]
-pub(crate) mod font;
+pub(crate) mod font {
+    //! User-selected terminal font and logical font size.
+
+    use std::ops::RangeInclusive;
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub(crate) enum TerminalFont {
+        #[default]
+        Hack,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) struct FontProfile {
+        pub family: TerminalFont,
+        pub size: u8,
+    }
+
+    impl FontProfile {
+        pub const SIZE_RANGE: RangeInclusive<u8> = 10..=32;
+    }
+
+    impl Default for FontProfile {
+        fn default() -> Self {
+            Self {
+                family: TerminalFont::default(),
+                size: 16,
+            }
+        }
+    }
+}
 
 const INPUT_QUEUE: usize = 16;
 const ACTION_QUEUE: usize = 4;

@@ -1,6 +1,6 @@
 //! Writes the client database fixture used by `tests/fixture_compat.rs`.
 //!
-//! The committed fixture `test/fixtures/storage/client-v1.redb` was written by
+//! The committed fixture `tests/fixtures/client-v1.redb` was written by
 //! this program at the Stage I baseline (`10f29cb`), before any Stage I change.
 //! Regenerating it with newer code would no longer test compatibility with that
 //! revision, so only regenerate it to add a *new* fixture under a new name.

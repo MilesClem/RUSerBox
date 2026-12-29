@@ -3,26 +3,23 @@ use ruserbox_fonts::{
     Tag, shape_cluster,
 };
 
-const HACK: &[u8] = include_bytes!("../../../assets/fonts/HackNerdFontMono-Regular.ttf");
-const JETBRAINS: &[u8] =
-    include_bytes!("../../../assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf");
+const HACK: &[u8] = include_bytes!("../../../app/fonts/HackNerdFontMono-Regular.ttf");
+const CANTARELL: &[u8] = include_bytes!("fixtures/cantarell_vf_trimmed.ttf");
 
 #[test]
-fn bundled_fonts_preserve_grapheme_clusters_and_nerd_font_glyphs() {
+fn bundled_hack_preserves_grapheme_clusters_and_nerd_font_glyphs() {
     let text = "e\u{0301}\u{e0b0}->";
-    for data in [HACK, JETBRAINS] {
-        let face = FontFace::new(data, 0).unwrap();
-        let glyphs = face.shape(text, RunDirection::LeftToRight).unwrap();
-        let clusters = glyphs.iter().map(|glyph| glyph.cluster).collect::<Vec<_>>();
-        assert_eq!(clusters, [0, 3, 6, 7]);
-        assert!(glyphs.iter().all(|glyph| glyph.id != GlyphId::NOTDEF));
-        assert!(glyphs.iter().all(|glyph| glyph.advance[0] > 0));
-        assert!(glyphs.iter().all(|glyph| glyph.advance[1] == 0));
+    let face = FontFace::new(HACK, 0).unwrap();
+    let glyphs = face.shape(text, RunDirection::LeftToRight).unwrap();
+    let clusters = glyphs.iter().map(|glyph| glyph.cluster).collect::<Vec<_>>();
+    assert_eq!(clusters, [0, 3, 6, 7]);
+    assert!(glyphs.iter().all(|glyph| glyph.id != GlyphId::NOTDEF));
+    assert!(glyphs.iter().all(|glyph| glyph.advance[0] > 0));
+    assert!(glyphs.iter().all(|glyph| glyph.advance[1] == 0));
 
-        let missing = face.shape("\u{10ffff}", RunDirection::Auto).unwrap();
-        assert_eq!(missing.len(), 1);
-        assert_eq!(missing[0].id, GlyphId::NOTDEF);
-    }
+    let missing = face.shape("\u{10ffff}", RunDirection::Auto).unwrap();
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].id, GlyphId::NOTDEF);
 }
 
 #[test]
@@ -36,24 +33,23 @@ fn right_to_left_clusters_remain_utf8_offsets() {
 
 #[test]
 fn fallback_shapes_the_whole_cluster_and_checks_variation_selectors() {
-    let primary = FontFace::new(HACK, 0).unwrap();
-    let fallback = FontFace::new(JETBRAINS, 0).unwrap();
+    let primary = FontFace::new(CANTARELL, 0).unwrap();
+    let fallback = FontFace::new(HACK, 0).unwrap();
     let faces = [primary, fallback];
     assert_eq!(
-        shape_cluster(&faces, "g", RunDirection::Auto)
+        shape_cluster(&faces, "j", RunDirection::Auto)
             .unwrap()
             .unwrap()
             .candidate_index,
         0
     );
 
-    // Hack covers the base character. JetBrains supplies the whole cluster
-    // because Hack lacks the combining mark.
-    let selected = shape_cluster(&faces, "g\u{0308}", RunDirection::Auto)
+    // Cantarell covers `j` alone, while Hack supplies the accented cluster as a whole.
+    let selected = shape_cluster(&faces, "j\u{0301}", RunDirection::Auto)
         .unwrap()
         .unwrap();
     assert_eq!(selected.candidate_index, 1);
-    assert_eq!(selected.glyphs.len(), 2);
+    assert!(!selected.glyphs.is_empty());
     assert!(
         selected
             .glyphs
@@ -78,8 +74,8 @@ fn fallback_shapes_the_whole_cluster_and_checks_variation_selectors() {
     );
     assert!(matches!(
         shape_cluster(
-            &vec![faces[0].clone(); MAX_FALLBACK_FACES + 1],
-            "g",
+            &vec![faces[1].clone(); MAX_FALLBACK_FACES + 1],
+            "j",
             RunDirection::Auto
         ),
         Err(FontError::TooManyFallbackFaces(_))
@@ -188,7 +184,7 @@ fn collection_indices_select_distinct_faces() {
     // offsets in a collection are relative to its common file start.
     let mut collection = b"ttcf\0\x01\0\0\0\0\0\x02".to_vec();
     collection.resize(20, 0);
-    for (index, data) in [HACK, JETBRAINS].into_iter().enumerate() {
+    for (index, data) in [CANTARELL, HACK].into_iter().enumerate() {
         let offset = collection.len();
         let header_offset = 12 + 4 * index;
         collection[header_offset..header_offset + 4]
@@ -205,14 +201,14 @@ fn collection_indices_select_distinct_faces() {
     }
 
     let collection: ruserbox_fonts::FontData = collection.into();
-    for (index, data) in [HACK, JETBRAINS].into_iter().enumerate() {
+    for (index, data) in [CANTARELL, HACK].into_iter().enumerate() {
         let face = FontFace::new(collection.clone(), index as u32).unwrap();
         let original = FontFace::new(data, 0).unwrap();
         assert_eq!(face.face_index(), index as u32);
         assert_eq!(face.units_per_em(), original.units_per_em());
         assert_eq!(
-            face.shape("R\u{e0b0}", RunDirection::Auto).unwrap(),
-            original.shape("R\u{e0b0}", RunDirection::Auto).unwrap()
+            face.shape("j", RunDirection::Auto).unwrap(),
+            original.shape("j", RunDirection::Auto).unwrap()
         );
     }
     assert!(matches!(

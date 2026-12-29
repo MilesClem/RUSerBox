@@ -23,19 +23,21 @@ RUSERBOX_GLSLC=… RUSERBOX_SPIRV_VAL=… cargo test --release --locked -p ruser
   --features sdf-validation measure_full_screen_layout -- --ignored --nocapture
 RUSERBOX_FOOT_ARCHIVE=/path/to/foot_1.28.0.orig.tar.xz \
   cargo test --locked -p ruserbox-terminal --test foot_parser -- --ignored --nocapture
-cargo test --locked -p server_box_monitor
-cargo test --locked -p sbm_parser --test libvirt_driver -- --ignored
+cargo test --locked -p ruserbox-monitor
+cargo test --locked -p ruserbox-remote --test libvirt_driver -- --ignored
 sudo RUSERBOX_INIT_ROOT=/path/to/alpine-root \
-  cargo test --locked -p sbm_parser --test init_backends -- --ignored --test-threads=1
-scripts/build-native-apk.sh check
-scripts/build-native-apk.sh debug
+  cargo test --locked -p ruserbox-remote --test init_backends -- --ignored --test-threads=1
+python3 scripts/android.py audit
+python3 scripts/android.py deps
+python3 scripts/android.py check
+python3 scripts/android.py build --profile debug
 ```
 
 The foot parser oracle uses foot 1.28.0, commit
 `ab33c9a19d626f8d0ac0bd1adfdba21946ada948`. The Debian source archive SHA-256
 is `17621ad2e38a83688202117599857212a65434ae0562752a38167537a6c35cbd`.
-The Conduit design reference is `9cd2ff9174e4ee8e9f0679d1da6aa4aa0edcf742`.
-[foot](https://codeberg.org/dnkl/foot) · [Conduit](https://github.com/gwitko/Conduit/tree/9cd2ff9174e4ee8e9f0679d1da6aa4aa0edcf742)
+The Conduit design reference is `9cd2ff9174e4ee8e9f679d1da6aa4aa0edcf742`.
+[foot](https://codeberg.org/dnkl/foot) · [Conduit](https://github.com/gwitko/Conduit/tree/9cd2ff9174e4ee8e9f679d1da6aa4aa0edcf742)
 
 The `present_` pair runs the same presentation, production distance-field
 oracle, terminal and egui fixture with and without `VK_EXT_swapchain_maintenance1` presentation fences.
@@ -84,9 +86,7 @@ other users' processes.
     lavapipe under synchronization validation.
   - 3 libvirt-driver tests, the root ENOSPC test and 28 Monitor tests passed.
   - `init_backends` was not re-run, because no Alpine root could be prepared
-    in this container. `sbm_parser` is unchanged since Stage I.
-  - Debug APK `193216` SHA-256:
-    `7265faecbbad59b88c39b30d4ad24754674abe674e7db39cb3cb323a2f8a4434`.
+    in this container.
   - Details: [REPORT.md](REPORT.md).
 - **Stage I final tree:** 479 passed, 39 ignored; APK `193214` SHA-256
   `15929186f0f1c7e464a142691aaa60c36ba9d44cd7344419fcb05d3068f218c1`.
@@ -98,9 +98,8 @@ other users' processes.
   - Earlier APKs `193211`–`193214`.
   - Evidence: [earlier TESTING.md](https://github.com/sketchain/RUSerBox/blob/e289e9f/docs/TESTING.md#recorded-results)
 
-A previous clean-checkout comparison found differences in three
-`android-activity` Java API initializers. The local `jni-macros` patch orders
-the generated checks deterministically. [Patch provenance](../vendor/jni-macros/PATCH.md)
+Upstream `jni 0.22.5` includes deterministic macro check generation, replacing
+the earlier local `vendor/jni-macros` patch.
 
 ## Device acceptance procedure
 
@@ -113,10 +112,10 @@ Vulkan 1.3 and Android 13 or later, and record the following:
   `adb shell cmd gpu vkjson | head`.
 
 ```sh
-scripts/build-native-apk.sh debug
-adb install -r target/debug/apk/ruserbox.apk   # an upgrade from 193214 must keep the data
+python3 scripts/android.py build --profile debug
+adb install -r dist/ruserbox-0.1.0-debug-arm64-v8a.apk
 adb logcat -c
-adb shell am start -n tech.lolli.toolbox/.NativeClientActivity
+adb shell am start -n dev.milesarch.ruserbox/.NativeClientActivity
 adb logcat -s RUSerBox:V AndroidRuntime:E DEBUG:V vulkan:V '*:F'
 ```
 
@@ -127,7 +126,7 @@ Pass each item and note the logcat result.
      1.3 renderer (…)" naming the missing requirement.
 2. **Storage.**
    - Create a machine.
-   - Force-stop with `adb shell am force-stop tech.lolli.toolbox` and
+   - Force-stop with `adb shell am force-stop dev.milesarch.ruserbox` and
      relaunch: the machine is still there. This covers redb creation,
      Keystore wrapping and encrypted reads.
 3. **Rendering.**
@@ -154,12 +153,12 @@ Pass each item and note the logcat result.
    - Paste.
 9. **Files and backup.** SAF import of a private key; write a backup, then
    restore it on a fresh install.
-10. **Resources.** Run `adb shell dumpsys meminfo tech.lolli.toolbox` before
+10. **Resources.** Run `adb shell dumpsys meminfo dev.milesarch.ruserbox` before
     and after 10 minutes of `yes | head -c 50M` scrolling plus 20 rotations;
     the totals should return to steady state.
 11. **Optional validation layers.** Install the Khronos layers APK and run
     `adb shell settings put global enable_gpu_debug_layers 1`,
-    `gpu_debug_app tech.lolli.toolbox` and
+    `gpu_debug_app dev.milesarch.ruserbox` and
     `gpu_debug_layers VK_LAYER_KHRONOS_validation`. Repeat items 3, 6 and 7
     with zero validation messages.
 

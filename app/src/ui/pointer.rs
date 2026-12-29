@@ -31,6 +31,7 @@ impl Pointer {
                     unit: MouseWheelUnit::Line,
                     delta,
                     phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
                     modifiers: modifiers(event.meta_state()),
                 });
                 true

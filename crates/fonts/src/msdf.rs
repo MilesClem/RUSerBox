@@ -3,14 +3,405 @@
 //! The contour cases follow msdfgen's simple coloring algorithm at v1.13
 //! (1874bcf7d9624ccc85b4bc9a85d78116f690f35b). The color assignment is
 //! deterministic and preserves contour winding and Bézier geometry. See
-//! `licenses/msdfgen-MIT.txt` for the attribution.
+//! `third_party/msdfgen-MIT.txt` for the attribution.
 
 use std::fmt;
 
 use crate::{Edge, GlyphOutline, Point};
 
-mod boundary;
-mod raster;
+mod boundary {
+    //! Finds the effective nonzero-fill boundary of flattened glyph geometry.
+
+    use std::collections::HashSet;
+    use std::ops::{Add, Mul, Sub};
+
+    use super::{EdgeChannels, RasterEdge};
+    use crate::Point;
+
+    // The shader uses f32. Snap both sides of a crossing to the same endpoint
+    // when rebuilding the boundary, well below the curve approximation tolerance.
+    const SNAP: f64 = 1_000_000.0;
+    const EPS: f64 = 1e-9;
+
+    #[derive(Clone, Copy)]
+    struct Point64(f64, f64);
+
+    impl Point64 {
+        fn dot(self, other: Self) -> f64 {
+            self.0 * other.0 + self.1 * other.1
+        }
+
+        fn cross(self, other: Self) -> f64 {
+            self.0 * other.1 - self.1 * other.0
+        }
+
+        fn quantize(self) -> [i64; 2] {
+            [
+                (self.0 * SNAP).round() as i64,
+                (self.1 * SNAP).round() as i64,
+            ]
+        }
+    }
+
+    impl From<Point> for Point64 {
+        fn from(point: Point) -> Self {
+            Self(f64::from(point.x), f64::from(point.y))
+        }
+    }
+
+    impl Add for Point64 {
+        type Output = Self;
+
+        fn add(self, other: Self) -> Self {
+            Self(self.0 + other.0, self.1 + other.1)
+        }
+    }
+
+    impl Sub for Point64 {
+        type Output = Self;
+
+        fn sub(self, other: Self) -> Self {
+            Self(self.0 - other.0, self.1 - other.1)
+        }
+    }
+
+    impl Mul<f64> for Point64 {
+        type Output = Self;
+
+        fn mul(self, scale: f64) -> Self {
+            Self(self.0 * scale, self.1 * scale)
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct Line {
+        a: Point64,
+        b: Point64,
+        d: Point64,
+        squared: f64,
+    }
+
+    impl Line {
+        fn at(self, t: f64) -> Point64 {
+            if t == 1.0 {
+                self.b
+            } else {
+                self.a + self.d * t
+            }
+        }
+
+        fn distance_squared(self, point: Point64) -> f64 {
+            let offset = point - self.a;
+            let t = (offset.dot(self.d) / self.squared).clamp(0.0, 1.0);
+            let delta = offset - self.d * t;
+            delta.dot(delta)
+        }
+    }
+
+    pub(super) fn normalize(edges: Vec<RasterEdge>, max_edges: usize) -> Option<Vec<RasterEdge>> {
+        let lines: Vec<_> = edges
+            .iter()
+            .map(|edge| {
+                let [a, b] = edge.points.map(Point64::from);
+                let d = b - a;
+                Line {
+                    a,
+                    b,
+                    d,
+                    squared: d.dot(d),
+                }
+            })
+            .collect();
+        let mut splits = vec![Vec::new(); lines.len()];
+        let mut budget = max_edges.checked_sub(lines.len())?;
+        for (i, &line) in lines.iter().enumerate() {
+            for (j, &other) in lines.iter().enumerate().skip(i + 1) {
+                let delta = other.a - line.a;
+                let cross = line.d.cross(other.d);
+                if cross.abs() > EPS * (line.squared * other.squared).sqrt() {
+                    let t = delta.cross(other.d) / cross;
+                    let u = delta.cross(line.d) / cross;
+                    if in_segment(t) && in_segment(u) {
+                        insert_split(&mut splits[i], t, &mut budget)?;
+                        insert_split(&mut splits[j], u, &mut budget)?;
+                    }
+                } else if delta.cross(line.d).abs() <= EPS * line.squared.sqrt() {
+                    // Coincident intervals can enter or leave the fill independently
+                    // at either original endpoint.
+                    for endpoint in [other.a, other.b] {
+                        insert_split(
+                            &mut splits[i],
+                            (endpoint - line.a).dot(line.d) / line.squared,
+                            &mut budget,
+                        )?;
+                    }
+                    for endpoint in [line.a, line.b] {
+                        insert_split(
+                            &mut splits[j],
+                            (endpoint - other.a).dot(other.d) / other.squared,
+                            &mut budget,
+                        )?;
+                    }
+                }
+            }
+        }
+        let mut changed = splits.iter().any(|points| !points.is_empty());
+        let mut boundary = Vec::with_capacity(lines.len());
+        let mut seen = HashSet::with_capacity(lines.len());
+        for (line, points) in lines.iter().zip(splits) {
+            let mut start = 0.0;
+            for end in points.into_iter().chain(std::iter::once(1.0)) {
+                let middle = line.at((start + end) * 0.5);
+                let length = line.squared.sqrt();
+                // Keep both probes inside this interval and away from any
+                // unrelated contour. Coincident edges are crossed together.
+                let mut limit = (length * (end - start) * 0.125).min(0.01);
+                for &other in &lines {
+                    let distance = other.distance_squared(middle);
+                    if distance > EPS * EPS && distance < limit * limit {
+                        limit = distance.sqrt() * 0.25;
+                    }
+                }
+                let normal = Point64(-line.d.1, line.d.0) * (limit / length);
+                let left = filled(middle + normal, &lines);
+                let right = filled(middle - normal, &lines);
+                if left == right {
+                    changed = true;
+                } else {
+                    // Rebuild with a uniform orientation around the filled region.
+                    let mut endpoints = [line.at(start).quantize(), line.at(end).quantize()];
+                    if right {
+                        endpoints.swap(0, 1);
+                    }
+                    if endpoints[0] != endpoints[1] && seen.insert(endpoints) {
+                        boundary.push(RasterEdge {
+                            points: endpoints.map(|[x, y]| Point {
+                                x: (x as f64 / SNAP) as f32,
+                                y: (y as f64 / SNAP) as f32,
+                            }),
+                            tangents: [[0.0; 2]; 2],
+                            channels: EdgeChannels::All,
+                        });
+                    } else {
+                        changed = true;
+                    }
+                }
+                start = end;
+            }
+        }
+        // Preserve edge colors and curve tangents for ordinary MSDF shapes. An
+        // altered boundary uses a monochrome distance computed by the same GPU pass.
+        Some(if changed { boundary } else { edges })
+    }
+
+    fn in_segment(t: f64) -> bool {
+        (-EPS..=1.0 + EPS).contains(&t)
+    }
+
+    fn insert_split(points: &mut Vec<f64>, t: f64, budget: &mut usize) -> Option<()> {
+        if t > EPS && t < 1.0 - EPS {
+            let index = points.partition_point(|&before| before < t - EPS);
+            if points
+                .get(index)
+                .is_none_or(|&after| (after - t).abs() > EPS)
+            {
+                *budget = budget.checked_sub(1)?;
+                points.insert(index, t);
+            }
+        }
+        Some(())
+    }
+
+    fn filled(point: Point64, lines: &[Line]) -> bool {
+        let mut winding = 0i32;
+        for line in lines {
+            let side = line.d.cross(point - line.a);
+            if line.a.1 <= point.1 && line.b.1 > point.1 && side > 0.0 {
+                winding += 1;
+            } else if line.a.1 > point.1 && line.b.1 <= point.1 && side < 0.0 {
+                winding -= 1;
+            }
+        }
+        winding != 0
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn rectangle(left: f32, right: f32, bottom: f32, top: f32) -> [RasterEdge; 4] {
+            let corners = [
+                Point { x: left, y: bottom },
+                Point {
+                    x: right,
+                    y: bottom,
+                },
+                Point { x: right, y: top },
+                Point { x: left, y: top },
+            ];
+            std::array::from_fn(|index| RasterEdge {
+                points: [corners[index], corners[(index + 1) % 4]],
+                tangents: [[0.0; 2]; 2],
+                channels: EdgeChannels::Cyan,
+            })
+        }
+
+        #[test]
+        fn overlap_keeps_union_boundary_and_opposite_winding_preserves_hole() {
+            let edges = [rectangle(0.0, 4.0, 0.0, 4.0), rectangle(2.0, 6.0, 0.0, 4.0)].concat();
+            let union = normalize(edges, 32).unwrap();
+            assert_eq!(union.len(), 8);
+            assert!(union.iter().all(|edge| {
+                let [a, b] = edge.points;
+                edge.channels == EdgeChannels::All && (a.y == b.y || a.x == 0.0 || a.x == 6.0)
+            }));
+
+            let hole = rectangle(1.0, 3.0, 1.0, 3.0).map(|mut edge| {
+                edge.points.reverse();
+                edge
+            });
+            let ring = normalize([rectangle(0.0, 4.0, 0.0, 4.0), hole].concat(), 32).unwrap();
+            assert_eq!(ring.len(), 8);
+            assert!(ring.iter().all(|edge| edge.channels == EdgeChannels::Cyan));
+        }
+    }
+}
+
+mod raster {
+    use super::{DEFAULT_SMOOTH_TURN_RADIANS, EdgeChannels, boundary, color_outline};
+    use crate::{Edge, GlyphOutline, Point};
+
+    const MAX_CURVE_DEPTH: u8 = 8;
+    const FLATNESS_PX: f32 = 0.2;
+    const MAX_COORDINATE: f32 = 4096.0;
+
+    #[derive(Clone, Copy)]
+    pub struct RasterEdge {
+        pub points: [Point; 2],
+        pub tangents: [[f32; 2]; 2],
+        pub channels: EdgeChannels,
+    }
+
+    /// Prepare edges for GPU distance-field generation at the outline's pixel scale.
+    /// Competing contours use a monochrome field over the effective filled boundary.
+    /// Returns `None` for geometry outside the caller's working budget.
+    pub fn raster_edges(outline: &GlyphOutline, max_edges: usize) -> Option<Vec<RasterEdge>> {
+        let colored = || {
+            let colored = color_outline(outline, DEFAULT_SMOOTH_TURN_RADIANS, max_edges).ok()?;
+            let mut edges = Vec::new();
+            for edge in colored.edges() {
+                flatten(edge.edge, edge.channels, &mut edges, max_edges)?;
+            }
+            boundary::normalize(edges, max_edges)
+        };
+        colored().or_else(|| {
+            // A color partition can exhaust the budget while the original
+            // contour can still produce a monochrome field.
+            let mut edges = Vec::new();
+            for &edge in outline.edges() {
+                flatten(edge, EdgeChannels::All, &mut edges, max_edges)?;
+            }
+            boundary::normalize(edges, max_edges)
+        })
+    }
+
+    fn flatten(
+        edge: Edge,
+        channels: EdgeChannels,
+        edges: &mut Vec<RasterEdge>,
+        max_edges: usize,
+    ) -> Option<()> {
+        let (&first, tail) = edge.points().split_first()?;
+        if edge
+            .points()
+            .iter()
+            .any(|point| !(point.x.abs() <= MAX_COORDINATE && point.y.abs() <= MAX_COORDINATE))
+        {
+            return None;
+        }
+        let start = edges.len();
+        flatten_bezier(first, tail, channels, 0, edges, max_edges)?;
+        if edges.len() > start && channels != EdgeChannels::All {
+            edges[start].tangents[0] = edge.endpoint_direction(true).map(|value| value as f32);
+            edges.last_mut()?.tangents[1] =
+                edge.endpoint_direction(false).map(|value| value as f32);
+        }
+        Some(())
+    }
+
+    fn flatten_bezier(
+        first: Point,
+        tail: &[Point],
+        channels: EdgeChannels,
+        depth: u8,
+        output: &mut Vec<RasterEdge>,
+        max_edges: usize,
+    ) -> Option<()> {
+        let &last = tail.last()?;
+        let dx = last.x - first.x;
+        let dy = last.y - first.y;
+        let squared = dx * dx + dy * dy;
+        let flat = tail[..tail.len() - 1].iter().all(|point| {
+            let x = point.x - first.x;
+            let y = point.y - first.y;
+            if squared < 1e-4 {
+                return x.hypot(y) <= FLATNESS_PX;
+            }
+            let projected = ((x * dx + y * dy) / squared).clamp(0.0, 1.0);
+            (x - projected * dx).hypot(y - projected * dy) <= FLATNESS_PX
+        });
+        if flat {
+            if first != last {
+                if output.len() == max_edges {
+                    return None;
+                }
+                output.push(RasterEdge {
+                    points: [first, last],
+                    tangents: [[0.0; 2]; 2],
+                    channels,
+                });
+            }
+            return Some(());
+        }
+        if depth == MAX_CURVE_DEPTH {
+            return None;
+        }
+        match *tail {
+            [b, c] => {
+                let ab = midpoint(first, b);
+                let bc = midpoint(b, c);
+                let half = midpoint(ab, bc);
+                flatten_bezier(first, &[ab, half], channels, depth + 1, output, max_edges)?;
+                flatten_bezier(half, &[bc, c], channels, depth + 1, output, max_edges)
+            }
+            [b, c, d] => {
+                let ab = midpoint(first, b);
+                let bc = midpoint(b, c);
+                let cd = midpoint(c, d);
+                let abc = midpoint(ab, bc);
+                let bcd = midpoint(bc, cd);
+                let half = midpoint(abc, bcd);
+                flatten_bezier(
+                    first,
+                    &[ab, abc, half],
+                    channels,
+                    depth + 1,
+                    output,
+                    max_edges,
+                )?;
+                flatten_bezier(half, &[bcd, cd, d], channels, depth + 1, output, max_edges)
+            }
+            _ => None,
+        }
+    }
+
+    fn midpoint(a: Point, b: Point) -> Point {
+        Point {
+            x: (a.x + b.x) * 0.5,
+            y: (a.y + b.y) * 0.5,
+        }
+    }
+}
 
 pub use raster::{RasterEdge, raster_edges};
 
@@ -403,7 +794,7 @@ mod tests {
 
     #[test]
     fn bundled_glyphs_preserve_quadratic_edges_and_contour_count() {
-        let data: &[u8] = include_bytes!("../../../assets/fonts/HackNerdFontMono-Regular.ttf");
+        let data: &[u8] = include_bytes!("../../../app/fonts/HackNerdFontMono-Regular.ttf");
         let face = FontFace::new(data, 0).unwrap();
         let scaler = face.scaler(OutlineScale::FontUnits).unwrap();
         let glyphs = face.shape("OA", RunDirection::LeftToRight).unwrap();

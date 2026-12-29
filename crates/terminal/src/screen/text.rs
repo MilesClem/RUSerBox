@@ -102,8 +102,10 @@ impl Screen {
         Ok(text)
     }
 
-    /// Find exact UTF-8 substrings in logical lines. Matches return whole-cell
-    /// ranges, including for a query that matches part of a grapheme.
+    /// Find exact UTF-8 substrings in logical lines using a precompiled SIMD
+    /// `memchr::memmem::Finder` (modeled on `ripgrep`'s literal matcher).
+    /// Matches return whole-cell ranges, including when a query matches part
+    /// of a multi-codepoint grapheme cluster.
     pub fn find_text(&self, query: &str) -> Result<SearchResults, SearchTooLong> {
         if query.len() > MAX_SEARCH_BYTES {
             return Err(SearchTooLong);
@@ -116,6 +118,7 @@ impl Screen {
             return Ok(result);
         }
 
+        let finder = memchr::memmem::Finder::new(query.as_bytes());
         let rows = self.scrollback_rows() + self.dimensions.rows;
         let mut line = String::new();
         let mut positions = Vec::<Span>::new();
@@ -138,7 +141,7 @@ impl Screen {
             if wrapped_at.is_some() && row + 1 < rows {
                 continue;
             }
-            for (byte, _) in line.match_indices(query) {
+            for byte in finder.find_iter(line.as_bytes()) {
                 let first = positions.partition_point(|span| span.byte <= byte) - 1;
                 let last = positions.partition_point(|span| span.byte < byte + query.len()) - 1;
                 let matched = TextRange {

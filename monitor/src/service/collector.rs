@@ -4,17 +4,16 @@ use std::{
 };
 
 use chrono::Utc;
+use ruserbox_monitor::metrics::{Aggregate, Reading, StretchTracker};
 use ruserbox_protocol::metrics::{
     CpuReading, DiskIoCounters, InterfaceReading, LiveMetrics, NetworkCounters, StatusSummary,
     TemperatureReading, Usage,
 };
-use sbm_native::NativeState;
-use sbm_parser::{
+use ruserbox_remote::{
     ServerStatus, SystemType,
     types::{BlockDevice, Conn, CpuCore, SwapArea, disk_total},
 };
 use serde::Serialize;
-use server_box_monitor::metrics::{Aggregate, Reading, StretchTracker};
 use tokio::{
     sync::watch,
     time::{self, MissedTickBehavior},
@@ -53,7 +52,7 @@ struct Collection {
 
 #[derive(Default)]
 struct Collector {
-    native: NativeState,
+    native: crate::native::NativeState,
     stretches: StretchTracker,
     previous: Option<(Instant, ServerStatus)>,
     rounds: u64,
@@ -110,10 +109,10 @@ pub(super) async fn run(
 impl Collector {
     fn sample(&mut self) -> Option<Collection> {
         if self.rounds.is_multiple_of(12) {
-            sbm_native::refresh_block_devices(&mut self.native);
+            crate::native::refresh_block_devices(&mut self.native);
         }
         self.rounds = self.rounds.wrapping_add(1);
-        let now = sbm_native::sample(&mut self.native, SystemType::Linux);
+        let now = crate::native::sample(&mut self.native, SystemType::Linux);
         let taken = Instant::now();
         let view = self.previous.as_ref().and_then(|(previous_at, previous)| {
             snapshot(previous, &now, taken, taken.duration_since(*previous_at))
@@ -334,12 +333,5 @@ fn percent(used: u64, total: u64) -> f64 {
 }
 
 fn bytes(bytes: u64) -> String {
-    let mut value = bytes as f64;
-    for unit in ["B", "KiB", "MiB", "GiB"] {
-        if value < 1024.0 {
-            return format!("{value:.1} {unit}");
-        }
-        value /= 1024.0;
-    }
-    format!("{value:.1} TiB")
+    ruserbox_remote::fs_entry::format_bytes(bytes)
 }

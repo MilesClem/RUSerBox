@@ -22,7 +22,7 @@ pub(super) enum BackupField {
 
 impl BackupField {
     fn id(self) -> Id {
-        Id::new(("backup-field", self))
+        Id::unique(("backup-field", self))
     }
 
     pub fn mode(self) -> i32 {

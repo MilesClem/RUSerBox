@@ -72,10 +72,10 @@ pub(super) fn paint(
     })
 }
 
-struct Shader<'a>(&'a ash::Device, vk::ShaderModule);
+pub(super) struct Shader<'a>(&'a ash::Device, vk::ShaderModule);
 
 impl<'a> Shader<'a> {
-    fn new(device: &'a ash::Device, bytes: &[u8]) -> Result<Self> {
+    pub(super) fn new(device: &'a ash::Device, bytes: &[u8]) -> Result<Self> {
         let code = ash::util::read_spv(&mut Cursor::new(bytes))?;
         let module = unsafe {
             device.create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&code), None)?
@@ -83,7 +83,10 @@ impl<'a> Shader<'a> {
         Ok(Self(device, module))
     }
 
-    fn stage(&self, stage: vk::ShaderStageFlags) -> vk::PipelineShaderStageCreateInfo<'static> {
+    pub(super) fn stage(
+        &self,
+        stage: vk::ShaderStageFlags,
+    ) -> vk::PipelineShaderStageCreateInfo<'static> {
         vk::PipelineShaderStageCreateInfo::default()
             .stage(stage)
             .module(self.1)
@@ -97,7 +100,7 @@ impl Drop for Shader<'_> {
     }
 }
 
-fn one_pipeline(
+pub(super) fn one_pipeline(
     device: &ash::Device,
     result: std::result::Result<Vec<vk::Pipeline>, (Vec<vk::Pipeline>, vk::Result)>,
 ) -> Result<vk::Pipeline> {

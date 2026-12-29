@@ -1,5 +1,5 @@
 [package]
-name = "server_box_monitor"
+name = "ruserbox-monitor"
 version = "0.1.0"
 edition = "2024"
 license = "AGPL-3.0-only"
@@ -9,7 +9,7 @@ publish = false
 redb.workspace = true
 rkyv.workspace = true
 thiserror = "2"
-tempfile = "3.27.0"
+tempfile = "3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 anyhow = "1"
@@ -22,9 +22,8 @@ hyper-util = { workspace = true, features = ["tokio"] }
 libc = "0.2"
 ring = "0.17"
 ruserbox-protocol = { path = "../crates/protocol" }
+ruserbox-remote = { path = "../crates/remote" }
 rustls.workspace = true
-sbm_native = { path = "../crates/sbm_native" }
-sbm_parser = { path = "../crates/sbm_parser" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }

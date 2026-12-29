@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, time::Duration};
 
-use sbm_parser::ServerStatus;
+use ruserbox_remote::ServerStatus;
 
 pub(super) type Counters<'a> = BTreeMap<&'a str, [u64; 2]>;
 

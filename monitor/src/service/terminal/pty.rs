@@ -97,7 +97,9 @@ pub(super) struct Master(AsyncFd<File>);
 impl Master {
     pub fn spawn(account: &Account, term: &str, cols: u16, rows: u16) -> io::Result<(Self, Child)> {
         let (master, slave) = pair()?;
-        let master = Self(AsyncFd::new(master)?);
+        // SAFETY: `pair` opens an exclusively owned non-blocking PTY master fd
+        // whose lifetime is owned by `AsyncFd` until `Master` drops.
+        let master = Self(unsafe { AsyncFd::register(master)? });
         master.resize(cols, rows)?;
         let mut command = Command::new(&account.shell);
         command

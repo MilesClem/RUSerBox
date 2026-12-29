@@ -6,5 +6,6 @@ license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]
-unicode-segmentation = "=1.13.3"
-unicode-width = { version = "=0.2.3", default-features = false }
+memchr = "2.8"
+unicode-segmentation = "1.14"
+unicode-width = { version = "0.2.3", default-features = false }

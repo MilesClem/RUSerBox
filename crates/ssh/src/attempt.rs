@@ -83,7 +83,7 @@ impl SessionSlot {
     pub(super) fn begin(&self) -> Lease {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = AttemptId(
-            NEXT.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
                 .expect("SSH attempt IDs exhausted"),
         );
         let cancel = CancellationToken::new();

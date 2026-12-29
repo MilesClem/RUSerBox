@@ -300,7 +300,7 @@ fn inbox<T>(id: i64, with: impl FnOnce(&mut Inbox) -> T) -> Option<T> {
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_tech_lolli_toolbox_NativeAccessibility_stateChanged(
+extern "system" fn Java_dev_milesarch_ruserbox_NativeAccessibility_stateChanged(
     _env: *mut sys::JNIEnv,
     _class: sys::jclass,
     id: sys::jlong,
@@ -318,7 +318,7 @@ extern "system" fn Java_tech_lolli_toolbox_NativeAccessibility_stateChanged(
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_tech_lolli_toolbox_NativeAccessibility_click(
+extern "system" fn Java_dev_milesarch_ruserbox_NativeAccessibility_click(
     _env: *mut sys::JNIEnv,
     _class: sys::jclass,
     id: sys::jlong,

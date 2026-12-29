@@ -3,6 +3,8 @@ mod config;
 #[cfg(target_os = "linux")]
 mod control;
 #[cfg(target_os = "linux")]
+mod native;
+#[cfg(target_os = "linux")]
 mod service;
 
 #[cfg(not(target_os = "linux"))]
@@ -16,7 +18,6 @@ fn main() -> std::process::ExitCode {
 async fn main() -> anyhow::Result<()> {
     use rustls::{
         ServerConfig,
-        crypto::ring,
         pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject},
     };
     use std::sync::Arc;
@@ -35,7 +36,7 @@ async fn main() -> anyhow::Result<()> {
     } = match config::parse(std::env::args().skip(1))? {
         config::Command::Help => {
             println!(
-                "server_box_monitor password (--data-dir DIR | --config FILE) --password-env VARIABLE\nserver_box_monitor serve [--config FILE] [--data-dir DIR] [--listen ADDRESS] [--tls-cert PEM --tls-key PEM] [--metrics-days DAYS]"
+                "ruserbox-monitor password (--data-dir DIR | --config FILE) --password-env VARIABLE\nruserbox-monitor serve [--config FILE] [--data-dir DIR] [--listen ADDRESS] [--tls-cert PEM --tls-key PEM] [--metrics-days DAYS]"
             );
             return Ok(());
         }
@@ -57,7 +58,9 @@ async fn main() -> anyhow::Result<()> {
             let chain =
                 CertificateDer::pem_file_iter(paths.certificate)?.collect::<Result<Vec<_>, _>>()?;
             let key = PrivateKeyDer::from_pem_file(paths.private_key)?;
-            let config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+            #[allow(deprecated)]
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let config = ServerConfig::builder_with_provider(provider)
                 .with_safe_default_protocol_versions()?
                 .with_no_client_auth()
                 .with_single_cert(chain, key)?;

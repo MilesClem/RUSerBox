@@ -488,7 +488,7 @@ async fn openssh_two_jumps_confirm_each_endpoint_and_stop_on_a_bad_middle_certif
 
 impl OpenSsh {
     fn force_command_script(&self, script: &Path) {
-        let path = sbm_parser::script::shell_quote_unix(script.to_str().unwrap());
+        let path = ruserbox_remote::script::shell_quote_unix(script.to_str().unwrap());
         let config = fs::read_to_string(&self.config).unwrap().replace(
             "ForceCommand printf fixture-openssh",
             &format!("ForceCommand sh {path}"),
@@ -645,7 +645,7 @@ async fn openssh_exec_bounds_output_and_reports_cancellation_after_submission() 
     let dir = f.keys.path();
     let marker = dir.join("executions");
     let script = dir.join("exec-fixture.sh");
-    let quoted_marker = sbm_parser::script::shell_quote_unix(marker.to_str().unwrap());
+    let quoted_marker = ruserbox_remote::script::shell_quote_unix(marker.to_str().unwrap());
     fs::write(
         &script,
         format!(

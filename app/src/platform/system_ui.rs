@@ -148,7 +148,7 @@ impl Drop for SystemUi {
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_tech_lolli_toolbox_NativeSystemUi_publishInsets(
+extern "system" fn Java_dev_milesarch_ruserbox_NativeSystemUi_publishInsets(
     _env: *mut sys::JNIEnv,
     _class: sys::jclass,
     id: sys::jlong,
@@ -182,7 +182,7 @@ extern "system" fn Java_tech_lolli_toolbox_NativeSystemUi_publishInsets(
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_tech_lolli_toolbox_NativeSystemUi_publishBack(
+extern "system" fn Java_dev_milesarch_ruserbox_NativeSystemUi_publishBack(
     _env: *mut sys::JNIEnv,
     _class: sys::jclass,
     id: sys::jlong,

@@ -1,14 +1,14 @@
 //! Writes the Monitor metrics fixture used by `tests/metrics_fixture.rs`.
 //!
-//! `test/fixtures/storage/monitor-metrics-v2.redb` was written by this program
+//! `tests/fixtures/monitor-metrics-v2.redb` was written by this program
 //! at the Stage I baseline (`10f29cb`). Do not overwrite it with newer code;
 //! add a new fixture under a new name instead.
 //!
-//! Usage: `cargo run -p server_box_monitor --example metrics_fixture -- <new path>`
+//! Usage: `cargo run -p ruserbox-monitor --example metrics_fixture -- <new path>`
 
 use std::num::NonZeroU64;
 
-use server_box_monitor::metrics::{Aggregate, MetricsStore, Reading, Stretch};
+use ruserbox_monitor::metrics::{Aggregate, MetricsStore, Reading, Stretch};
 
 pub const BASE_MS: i64 = 1_760_000_000_000;
 

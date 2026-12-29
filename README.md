@@ -2,10 +2,10 @@ English | [简体中文](README_zh.md)
 
 # RUSerBox
 
-RUSerBox develops a Rust-native Android workspace for remote server administration and an independent Linux Monitor. It is based on ServerBox. [ServerBox](https://github.com/lollipopkit/flutter_server_box)
+RUSerBox (`dev.milesarch.ruserbox`) is a Rust-native Android workspace for remote server administration, GPU-accelerated terminal workflows, and an independently deployable Linux Monitor daemon.
 
-The Android development build uses NativeActivity, Vulkan 1.3 and ARM64 on API 33 or later. Save SSH machines or use Quick connect to open a verified SSH shell or remote Zellij session. The terminal draws its grid into the swapchain using GPU-generated distance fields. Android Keystore protects the client repository, including saved machines, opted-in credentials and host keys. [Architecture](docs/ARCHITECTURE.md) · [Build](docs/BUILDING.md)
+The Android application targets ARM64 (`arm64-v8a`) on API 33+ using NativeActivity and Vulkan 1.3. Save SSH machines or use Quick Connect to open a host-key-verified SSH shell or remote Zellij session. Terminal cells render directly into the Vulkan swapchain using GPU-generated multi-channel signed distance fields with bundled Hack Nerd Font Mono and Android system font fallback. Android Keystore protects the encrypted `redb` client repository. [Architecture](docs/ARCHITECTURE.md) · [Build & Release](docs/BUILDING.md)
 
-Monitor serves authenticated live and historical metrics over the shared HTTP protocol and persists them in redb. Open **Monitor** in the Android app and enter the HTTPS endpoint and an owner password or read-only watch token. The app validates the certificate against trusted roots and can additionally require a SHA-256 leaf certificate pin. The Linux service builds independently. [Monitor API](docs/monitor-api.md) · [Deployment](docs/BUILDING.md#independent-linux-monitor)
+The companion Linux Monitor (`ruserbox-monitor`) serves authenticated live and historical telemetry over HTTP/JSON and owner-only WebSocket PTY sessions, backed by `redb`. Validate Monitor endpoints against trusted roots with optional SHA-256 leaf certificate pinning. [Monitor API](docs/monitor-api.md) · [Deployment](docs/BUILDING.md#independent-linux-monitor)
 
-[Releases](https://github.com/Clementine-Miles/RUSerBox/releases) · [Specification](docs/SPECIFICATION.md) · [Report](docs/REPORT.md) · [Testing](docs/TESTING.md) · [Security](SECURITY.md) · [AGPL-3.0](LICENSE) · [Third-party licenses](THIRD_PARTY_NOTICES.md)
+[Releases](https://github.com/MilesClem/RUSerBox/releases) · [Specification](docs/SPECIFICATION.md) · [Report](docs/REPORT.md) · [Testing](docs/TESTING.md) · [Security](SECURITY.md) · [AGPL-3.0](LICENSE) · [Third-party licenses](THIRD_PARTY_NOTICES.md)

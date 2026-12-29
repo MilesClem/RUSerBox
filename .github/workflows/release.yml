@@ -1,0 +1,126 @@
+name: Android & Monitor Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Create GitHub Release (requires tag push or manual tag)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  release-android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify release tag matches app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          tag_version="${GITHUB_REF_NAME#v}"
+          pins="$(python3 scripts/android.py toolchain version_name cargo_version package)"
+          read -r manifest_ver cargo_ver package_id <<< "$pins"
+          test "$package_id" = "dev.milesarch.ruserbox"
+          test "$tag_version" = "$manifest_ver"
+          test "$tag_version" = "$cargo_ver"
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$(python3 scripts/android.py toolchain rust_channel)" --profile minimal -c clippy --no-self-update
+      - name: Read the pinned JDK
+        id: jdk
+        run: |
+          pins="$(python3 scripts/android.py toolchain jdk_distribution jdk_version)"
+          read -r distribution version <<< "$pins"
+          printf 'distribution=%s\nversion=%s\n' "$distribution" "$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: ${{ steps.jdk.outputs.distribution }}
+          java-version: ${{ steps.jdk.outputs.version }}
+      - name: Install Android SDK, NDK, and Cargo Android tools
+        run: |
+          pins="$(python3 scripts/android.py toolchain compile_sdk ndk_compat_sdk build_tools ndk cargo_apk2 cargo_ndk rust_android_target)"
+          read -r compile_sdk ndk_compat_sdk build_tools ndk cargo_apk2 cargo_ndk android_target <<< "$pins"
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-$compile_sdk" "platforms;android-$ndk_compat_sdk" \
+            "build-tools;$build_tools" "ndk;$ndk"
+          printf 'ANDROID_NDK_HOME=%s\n' "$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
+          rustup target add "$android_target"
+          cargo install --locked --version "=$cargo_apk2" cargo-apk2
+          cargo install --locked --version "=$cargo_ndk" cargo-ndk
+          cargo fetch --locked --target host-tuple --target "$android_target"
+      - name: Run pre-release audit, dependency check, and Android clippy
+        run: |
+          python3 scripts/android.py audit
+          python3 scripts/android.py deps
+          python3 scripts/android.py check --offline
+      - name: Build, 16 KiB align, V2/V3 sign, and verify release APK
+        env:
+          RUSERBOX_KEYSTORE_BASE64: ${{ secrets.RUSERBOX_KEYSTORE_BASE64 }}
+          CARGO_APK_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RUSERBOX_KEYSTORE_PASSWORD }}
+          CARGO_APK_RELEASE_KEY_ALIAS: ${{ secrets.RUSERBOX_KEY_ALIAS }}
+          CARGO_APK_RELEASE_KEY_PASSWORD: ${{ secrets.RUSERBOX_KEY_PASSWORD }}
+          RUSERBOX_SIGNING_CERT_SHA256: ${{ vars.RUSERBOX_SIGNING_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          : "${RUSERBOX_KEYSTORE_BASE64:?Configure RUSERBOX_KEYSTORE_BASE64 secret}"
+          : "${CARGO_APK_RELEASE_KEYSTORE_PASSWORD:?Configure RUSERBOX_KEYSTORE_PASSWORD secret}"
+          ks_path="$RUNNER_TEMP/release-signing.jks"
+          trap 'rm -f -- "$ks_path"' EXIT
+          printf '%s' "$RUSERBOX_KEYSTORE_BASE64" | base64 -d > "$ks_path"
+          chmod 600 "$ks_path"
+          export CARGO_APK_RELEASE_KEYSTORE="$ks_path"
+          python3 scripts/android.py build --profile release --offline --out-dir dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ruserbox-android-release
+          path: dist/
+
+  release-monitor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install "$(python3 scripts/android.py toolchain rust_channel)" --profile minimal --no-self-update
+      - name: Build stripped Linux x86_64 Monitor binary
+        run: |
+          version="$(python3 scripts/android.py toolchain cargo_version)"
+          cargo build --locked --release -p ruserbox-monitor
+          mkdir -p dist-monitor
+          out="dist-monitor/ruserbox-monitor-${version}-linux-x86_64"
+          cp target/release/ruserbox-monitor "$out"
+          chmod 755 "$out"
+          (cd dist-monitor && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ruserbox-monitor-release
+          path: dist-monitor/
+
+  publish:
+    needs: [release-android, release-monitor]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ruserbox-*-release
+          merge-multiple: true
+          path: release-assets
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          gh release create "$tag" release-assets/* \
+            --title "RUSerBox ${tag}" \
+            --generate-notes \
+            --verify-tag

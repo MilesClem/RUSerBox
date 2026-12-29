@@ -12,6 +12,7 @@ use tokio::io::{AsyncWrite, AsyncWriteExt};
 use crate::{AttemptId, Error, Phase, SessionLifetime, attempt::Attempt};
 use tokio_util::sync::CancellationToken;
 
+#[path = "sftp_upload.rs"]
 mod upload;
 pub use upload::{RemoteStamp, UploadFailure, UploadMode, UploadOptions, UploadReceipt};
 

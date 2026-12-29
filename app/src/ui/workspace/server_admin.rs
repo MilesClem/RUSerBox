@@ -1,8 +1,8 @@
 //! Status and services of a saved machine, read through the shared parsers.
 
 use egui::{Button, Ui};
-use sbm_parser::libvirt::{Guest, PowerAction};
-use sbm_parser::service::{ServiceAction, ServiceManagerType, ServiceUnit};
+use ruserbox_remote::libvirt::{Guest, PowerAction};
+use ruserbox_remote::service::{ServiceAction, ServiceManagerType, ServiceUnit};
 
 use crate::services::{
     admin::{MAX_SHOWN_DISKS, Services, StatusSummary},
@@ -220,7 +220,7 @@ impl WorkspaceUi {
                 ui.weak("Part of the listing is unavailable");
             }
             let mut units: Vec<&ServiceUnit> = services.listing.units.iter().collect();
-            units.sort_by(|a, b| sbm_parser::service::compare_services(a, b));
+            units.sort_by(|a, b| ruserbox_remote::service::compare_services(a, b));
             let shown = if view.show_all {
                 units.len()
             } else {
@@ -279,7 +279,7 @@ impl WorkspaceUi {
             return;
         };
         let busy = self.client.storage_busy() || self.client.remote_busy();
-        let response = egui::Modal::new(egui::Id::new("service_action")).show(ui.ctx(), |ui| {
+        let response = egui::Modal::new(egui::Id::unique("service_action")).show(ui.ctx(), |ui| {
             let (title, notes) = pending.describe();
             ui.heading(title);
             ui.label(format!("On {}", pending.host().name));
@@ -333,15 +333,31 @@ fn status_lines(ui: &mut Ui, summary: &StatusSummary, cpu_percent: Option<f64>) 
     let brand = summary.cpu_brand.as_deref().unwrap_or("CPU");
     ui.label(format!("{cpu} — {} × {brand}", summary.cores));
     if let Some((used, total)) = summary.memory {
-        ui.label(format!("Memory {} of {}", kib(used), kib(total)));
+        ui.label(format!(
+            "Memory {} {} of {}",
+            ruserbox_remote::fs_entry::usage_bar(used, total, 8),
+            ruserbox_remote::fs_entry::format_kib(used),
+            ruserbox_remote::fs_entry::format_kib(total)
+        ));
+    }
+    if summary.disks.len() > 1
+        && let Some((used, total)) = summary.storage_total
+    {
+        ui.label(format!(
+            "Storage total {} {} of {}",
+            ruserbox_remote::fs_entry::usage_bar(used, total, 8),
+            ruserbox_remote::fs_entry::format_kib(used),
+            ruserbox_remote::fs_entry::format_kib(total)
+        ));
     }
     for disk in summary.disks.iter().take(MAX_SHOWN_DISKS) {
         ui.label(format!(
-            "{} {}% ({} of {})",
+            "{} {} {}% ({} of {})",
+            ruserbox_remote::fs_entry::usage_bar(disk.used_kib, disk.size_kib, 8),
             disk.mount,
             disk.used_percent,
-            kib(disk.used_kib),
-            kib(disk.size_kib)
+            ruserbox_remote::fs_entry::format_kib(disk.used_kib),
+            ruserbox_remote::fs_entry::format_kib(disk.size_kib)
         ));
     }
     if summary.disks.len() > MAX_SHOWN_DISKS {
@@ -353,17 +369,6 @@ fn status_lines(ui: &mut Ui, summary: &StatusSummary, cpu_percent: Option<f64>) 
     if !summary.ips.is_empty() {
         ui.weak(summary.ips.join(", "));
     }
-}
-
-fn kib(value: u64) -> String {
-    const UNITS: [&str; 5] = ["KiB", "MiB", "GiB", "TiB", "PiB"];
-    let mut amount = value as f64;
-    let mut unit = 0;
-    while amount >= 1024.0 && unit + 1 < UNITS.len() {
-        amount /= 1024.0;
-        unit += 1;
-    }
-    format!("{amount:.1} {}", UNITS[unit])
 }
 
 fn capitalized(word: &str) -> String {

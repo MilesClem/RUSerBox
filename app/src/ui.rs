@@ -21,7 +21,7 @@ use crate::{
     },
     services::{
         client::{Client, FileSource},
-        terminal::font::{FontProfile, TerminalFont},
+        terminal::font::FontProfile,
     },
     theme::{Accent, Brightness, Contrast, Family, Mode, Rgb, Surfaces, Theme},
 };
@@ -807,16 +807,7 @@ fn terminal_font(ui: &mut Ui, draft: &mut Option<FontProfile>, client: &mut Clie
         None => return,
     };
     let draft = draft.get_or_insert(persisted);
-    ui.horizontal_wrapped(|ui| {
-        choice(
-            ui,
-            &mut draft.family,
-            [
-                (TerminalFont::JetBrainsMono, "JetBrains Mono"),
-                (TerminalFont::Hack, "Hack"),
-            ],
-        );
-    });
+    ui.label("Typeface: Hack Nerd Font Mono");
     ui.add(egui::Slider::new(&mut draft.size, FontProfile::SIZE_RANGE).text("Size"));
     if ui
         .add_enabled(

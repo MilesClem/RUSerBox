@@ -360,7 +360,11 @@ impl WorkspaceUi {
             return;
         }
         let grid = GridArea::new(ui, viewport, frame);
-        let target = ui.interact(grid.rect, ui.id().with("terminal-mouse"), Sense::click());
+        let target = ui.interact(
+            grid.rect,
+            ui.scope_id().with("terminal-mouse"),
+            Sense::click(),
+        );
         let modifiers = ui.input(|input| Modifiers {
             ctrl: input.modifiers.ctrl,
             alt: input.modifiers.alt,
@@ -643,7 +647,7 @@ impl WorkspaceUi {
             let fingerprint = prompt.fingerprint().to_owned();
             let algorithm = prompt.scope.algorithm.clone();
             let mut decision = None;
-            egui::Modal::new(egui::Id::new("host_key")).show(ui.ctx(), |ui| {
+            egui::Modal::new(egui::Id::unique("host_key")).show(ui.ctx(), |ui| {
                 ui.heading("Verify host key");
                 if let Some(name) = self.client.host_name(host) {
                     ui.label(name);
@@ -712,7 +716,7 @@ impl Field {
     ];
 
     fn id(self) -> Id {
-        Id::new(("host-field", self))
+        Id::unique(("host-field", self))
     }
 
     pub fn mode(self) -> i32 {

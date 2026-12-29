@@ -3,6 +3,7 @@ use std::{os::fd::OwnedFd, sync::Mutex};
 use tokio::sync::oneshot;
 
 #[cfg(target_os = "android")]
+#[path = "saf_descriptor.rs"]
 mod descriptor;
 #[cfg(target_os = "android")]
 pub(crate) use descriptor::DocumentIo;
@@ -169,7 +170,7 @@ mod android {
     }
 
     #[unsafe(no_mangle)]
-    extern "system" fn Java_tech_lolli_toolbox_SafDocuments_deliver(
+    extern "system" fn Java_dev_milesarch_ruserbox_SafDocuments_deliver(
         env: *mut sys::JNIEnv,
         _class: sys::jclass,
         id: sys::jlong,

@@ -47,8 +47,8 @@ fn main() {
         .nth(1)
         .and_then(|value| value.parse().ok())
         .unwrap_or(5);
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../test/fixtures/storage/client-v1.redb");
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/client-v1.redb");
     let (mut create, mut write, mut read, mut reopen, mut open_fixture, mut host_reads, mut size) =
         (vec![], vec![], vec![], vec![], vec![], vec![], vec![]);
     let (mut written, mut rewrite_written, mut rewrite_growth) = (vec![], vec![], vec![]);

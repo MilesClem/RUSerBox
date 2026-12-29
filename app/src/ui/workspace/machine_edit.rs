@@ -247,10 +247,11 @@ impl WorkspaceUi {
         self.terminate_dialog(ui);
         self.service_action_dialog(ui);
         if let Some(notice) = self.client.notice.clone() {
-            let response = egui::Modal::new(egui::Id::new("machine_notice")).show(ui.ctx(), |ui| {
-                ui.label(notice);
-                ui.button("OK").clicked()
-            });
+            let response =
+                egui::Modal::new(egui::Id::unique("machine_notice")).show(ui.ctx(), |ui| {
+                    ui.label(notice);
+                    ui.button("OK").clicked()
+                });
             if response.inner || response.should_close() {
                 self.client.notice = None;
             }
@@ -262,7 +263,7 @@ impl WorkspaceUi {
             return;
         };
         let busy = self.client.storage_busy();
-        let response = egui::Modal::new(egui::Id::new("delete_machine")).show(ui.ctx(), |ui| {
+        let response = egui::Modal::new(egui::Id::unique("delete_machine")).show(ui.ctx(), |ui| {
             ui.heading("Delete saved machine?");
             ui.label(&host.name);
             ui.label(
@@ -297,7 +298,7 @@ impl WorkspaceUi {
             return;
         };
         let busy = self.client.storage_busy();
-        let response = egui::Modal::new(egui::Id::new("replace_trust")).show(ui.ctx(), |ui| {
+        let response = egui::Modal::new(egui::Id::unique("replace_trust")).show(ui.ctx(), |ui| {
             ui.heading("Pinned host keys");
             ui.label(&review.host.name);
             if review.fingerprints.is_empty() {

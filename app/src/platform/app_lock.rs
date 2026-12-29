@@ -148,7 +148,7 @@ fn take(id: i64) -> Option<Active> {
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_tech_lolli_toolbox_AppLockPrompt_deliver(
+extern "system" fn Java_dev_milesarch_ruserbox_AppLockPrompt_deliver(
     _env: *mut sys::JNIEnv,
     _class: sys::jclass,
     id: sys::jlong,

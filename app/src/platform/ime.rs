@@ -116,7 +116,7 @@ pub(crate) mod android {
                 ));
             }
             let token = GENERATION
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
                 .expect("IME generation IDs exhausted");
             *INPUT.lock().unwrap() = Some(Inbox {
                 token,
@@ -252,7 +252,7 @@ pub(crate) mod android {
     }
 
     #[unsafe(no_mangle)]
-    extern "system" fn Java_tech_lolli_toolbox_NativeInput_deliver(
+    extern "system" fn Java_dev_milesarch_ruserbox_NativeInput_deliver(
         env: *mut sys::JNIEnv,
         _class: sys::jclass,
         token: sys::jlong,

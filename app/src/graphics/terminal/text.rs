@@ -9,10 +9,9 @@ use super::{FIELD_RANGE, MAX_OUTLINE_EDGES, OUTLINE_PPEM, TILE};
 use crate::graphics::context::Result;
 use crate::services::terminal::font::TerminalFont;
 
-const BUNDLED: [&[u8]; 2] = [
-    include_bytes!("../../../../assets/fonts/JetBrainsMonoNLNerdFontMono-Regular.ttf"),
-    include_bytes!("../../../../assets/fonts/HackNerdFontMono-Regular.ttf"),
-];
+const BUNDLED: [&[u8]; 1] = [include_bytes!(
+    "../../../fonts/HackNerdFontMono-Regular.ttf"
+)];
 const MAX_CLUSTERS_PER_FONT: usize = 1024;
 const MAX_GLYPHS_PER_CLUSTER: usize = 12;
 
@@ -128,8 +127,7 @@ impl Fonts {
 
     pub fn shape(&mut self, font: TerminalFont, cluster: &str) -> Arc<[Positioned]> {
         let index = match font {
-            TerminalFont::JetBrainsMono => 0,
-            TerminalFont::Hack => 1,
+            TerminalFont::Hack => 0,
         };
         if let Some(run) = self.clusters[index].get(cluster) {
             return run.clone();
@@ -259,16 +257,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tracks_bundled_faces_separately_in_the_same_cache() {
+    fn caches_shaped_clusters_for_bundled_hack_face() {
         let mut fonts = Fonts::new().unwrap();
-        let jetbrains = fonts.shape(TerminalFont::JetBrainsMono, "A");
         let hack = fonts.shape(TerminalFont::Hack, "A");
-        assert_ne!(jetbrains[0].glyph.face, hack[0].glyph.face);
-        assert!(fonts.outline(jetbrains[0].glyph).is_some());
+        assert_eq!(hack[0].glyph.face, 0);
         assert!(fonts.outline(hack[0].glyph).is_some());
-        assert!(Arc::ptr_eq(
-            &jetbrains,
-            &fonts.shape(TerminalFont::JetBrainsMono, "A")
-        ));
+        assert!(Arc::ptr_eq(&hack, &fonts.shape(TerminalFont::Hack, "A")));
     }
 }

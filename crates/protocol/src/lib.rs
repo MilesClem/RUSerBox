@@ -17,7 +17,7 @@ pub use request::{
 
 pub const PROTOCOL: u32 = 3;
 pub const MIN_CLIENT_PROTOCOL: u32 = PROTOCOL;
-pub const HEADER: &str = "x-sbm-protocol";
+pub const HEADER: &str = "x-ruserbox-protocol";
 pub const HEALTH_PATH: &str = "/api/v1/health";
 pub const LOGIN_PATH: &str = "/api/v1/login";
 pub const CAPABILITIES_PATH: &str = "/api/v1/capabilities";

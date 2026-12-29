@@ -6,7 +6,7 @@
 
 use ruserbox_ssh::{ConnectionPolicy, ConnectionRoute, ExecError, Login};
 
-use sbm_parser::{
+use ruserbox_remote::{
     libvirt::{Guest, PowerAction},
     service::{DetectedManager, ServiceAction, ServiceManagerType, ServiceUnit},
 };

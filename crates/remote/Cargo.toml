@@ -1,0 +1,16 @@
+[package]
+name = "ruserbox-remote"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+description = "Portable remote probes, filesystem helpers, and output parsers for RUSerBox"
+
+[dependencies]
+bstr = "1.14"
+memchr = "2.8"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[dev-dependencies]
+tempfile = "3"

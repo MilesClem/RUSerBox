@@ -720,8 +720,19 @@ impl Browser {
                 SftpError::ByteLimit => "Only small regular UTF-8 files can be edited".into(),
                 error => stamp_message(error),
             })?;
-        let text = String::from_utf8(data).map_err(|_| "The remote file is not UTF-8")?;
-        validate_text(&text)?;
+        let text = ruserbox_remote::fs_entry::inspect_text_bytes(&data, MAX_TEXT_UNITS)
+            .map(str::to_owned)
+            .map_err(|error| match error {
+                ruserbox_remote::fs_entry::TextInspectionError::InvalidUtf8 => {
+                    "The remote file is not UTF-8".to_owned()
+                }
+                ruserbox_remote::fs_entry::TextInspectionError::Utf16LimitExceeded => {
+                    "The editor accepts up to 4,096 UTF-16 units".to_owned()
+                }
+                ruserbox_remote::fs_entry::TextInspectionError::BinaryOrControlData => {
+                    "The file contains unsupported binary or control data".to_owned()
+                }
+            })?;
         Ok(TextDocument { text, stamp })
     }
 
@@ -878,10 +889,12 @@ async fn list_directory(session: &mut SftpSession, path: &[u8]) -> Result<Direct
         .await
         .map_err(|error| error.to_string())?;
     entries.sort_unstable_by(|left, right| {
-        right
-            .is_directory()
-            .cmp(&left.is_directory())
-            .then_with(|| left.name.cmp(&right.name))
+        ruserbox_remote::fs_entry::compare_entries(
+            left.is_directory(),
+            &left.name,
+            right.is_directory(),
+            &right.name,
+        )
     });
     Ok(Directory {
         path,
@@ -950,16 +963,19 @@ fn validate_new_name(name: &str) -> Result<(), String> {
 }
 
 fn validate_text(text: &str) -> Result<(), String> {
-    if text.encode_utf16().count() > MAX_TEXT_UNITS {
-        return Err("The editor accepts up to 4,096 UTF-16 units".into());
-    }
-    if text
-        .chars()
-        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
-    {
-        return Err("The file contains unsupported binary or control data".into());
-    }
-    Ok(())
+    ruserbox_remote::fs_entry::inspect_text_bytes(text.as_bytes(), MAX_TEXT_UNITS)
+        .map(drop)
+        .map_err(|error| match error {
+            ruserbox_remote::fs_entry::TextInspectionError::InvalidUtf8 => {
+                "The remote file is not UTF-8".into()
+            }
+            ruserbox_remote::fs_entry::TextInspectionError::Utf16LimitExceeded => {
+                "The editor accepts up to 4,096 UTF-16 units".into()
+            }
+            ruserbox_remote::fs_entry::TextInspectionError::BinaryOrControlData => {
+                "The file contains unsupported binary or control data".into()
+            }
+        })
 }
 
 fn child_path(parent: &[u8], name: &[u8]) -> Result<Vec<u8>, String> {
@@ -977,22 +993,7 @@ fn child_path(parent: &[u8], name: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 pub(crate) fn display_path(raw: &[u8]) -> String {
-    let mut output = String::new();
-    for chunk in raw.utf8_chunks() {
-        for ch in chunk.valid().chars() {
-            if ch.is_control()
-                || matches!(ch, '\\' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            {
-                output.extend(ch.escape_default());
-            } else {
-                output.push(ch);
-            }
-        }
-        for byte in chunk.invalid() {
-            let _ = write!(output, "\\x{byte:02x}");
-        }
-    }
-    output
+    ruserbox_remote::fs_entry::display_unix_path(raw)
 }
 
 fn stamp_message(cause: SftpError) -> String {

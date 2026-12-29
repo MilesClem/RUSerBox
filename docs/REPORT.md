@@ -30,8 +30,8 @@ evidence.
 | Stage | Removed | Why |
 | --- | --- | --- |
 | I | `crates/sbm_redfish` (Redfish/BMC, reqwest, x509-cert) | out of scope; no UI used it |
-| I | `crates/sbm_virt` (Proxmox VE client, old libvirt layer) | Proxmox removed; libvirt rewritten in `sbm_parser` |
-| I | `sbm_parser` modules: bench, container(+backup), cron, exec_session, files, iperf, monitor_agent, shares, snippet, users, firewall; procd; log/unit-definition helpers; Windows administration | no caller in the native app, or out of scope |
+| I | `former virt crate` (Proxmox VE client, old libvirt layer) | Proxmox removed; libvirt rewritten in `ruserbox-remote` |
+| I | `ruserbox-remote` modules: bench, container(+backup), cron, exec_session, files, iperf, monitor_agent, shares, snippet, users, firewall; procd; log/unit-definition helpers; Windows administration | no caller in the native app, or out of scope |
 | II | `crates/sync`: hybrid-clock merge and WebDAV engine, 4,284 lines | the app used only the backup envelope, which moved into `crates/storage` |
 | II | Test-only SDF pipeline: `graphics/{sdf,preview,sdf_validation}.rs`, `sdf.comp`, `sdf_quad.{vert,frag}`, the frame "title" layer | duplicated the production `msdf.comp`; the oracle now checks the production shader |
 | II | `assets/locales` (17 Flutter-era catalogs), `assets/distro`, `assets/yabs.b64`, `assets/app_icon.png`, `scripts/{update-yabs,check-lfs}.sh`, `docs/notes`, `third_party/proto` | nothing read, built or packaged them |
@@ -52,7 +52,7 @@ evidence.
 
 ## 2. Service management and libvirt
 
-`sbm_parser::service` uses one model for systemd, OpenRC, Dinit (system and
+`ruserbox_remote::service` uses one model for systemd, OpenRC, Dinit (system and
 user), s6 and s6-rc:
 - `ServiceUnit` with scope, state, startup and offered actions;
 - `ServiceListing`;
@@ -62,7 +62,7 @@ Detection is capability-based and reports every usable manager. The default
 follows PID 1. Actions run once with `sudo -n`, never with a password
 prompt, and a command whose outcome is unknown is never repeated.
 
-`sbm_parser::libvirt` runs `virsh` with an explicit URI over the existing SSH
+`ruserbox_remote::libvirt` runs `virsh` with an explicit URI over the existing SSH
 connection:
 - one overview round trip;
 - UUID identity;
@@ -77,7 +77,7 @@ connection:
 - the admin flow through real sshd with fake `dinitctl`/`virsh`.
 
 **Not tested:** systemd actions on a systemd PID 1, and a real
-`qemu:///system`. `sbm_parser` is unchanged in Stage II.
+`qemu:///system`. `ruserbox-remote` is unchanged in Stage II.
 
 ## 3. redb, rkyv, bytecheck, ring and Keystore compatibility
 
@@ -224,7 +224,7 @@ on a device.
 | Release `.so` cold build | 148 s (cold, release profile) | 136 s (cold release profile; −25,600 B smaller `.so`) |
 | ELF `LOAD` alignment | 0x4000 | 0x4000 |
 | `NEEDED` | libdl, libandroid, liblog, libm, libc | same; Vulkan is loaded at run time |
-| `verify-native-apk.py` | passed | passed: package `tech.lolli.toolbox`, Vulkan 1.3 `uses-feature`, DEX classes, JNI exports, one stored page-aligned arm64 library, signature |
+| `scripts/android.py verify` | passed | passed: package `dev.milesarch.ruserbox`, Vulkan 1.3 `uses-feature`, DEX classes, JNI exports, one stored page-aligned arm64 library, signature |
 | Device-tested | no | no: blocked, no device or emulator ([procedure](TESTING.md#device-acceptance-procedure)) |
 
 **CI.** The single workflow, "Native verification" (`analysis.yml`), is
@@ -298,7 +298,7 @@ on a device.
 - All device acceptance (no device or emulator).
 - GitHub Actions (section 8).
 - Stage II re-run of `init_backends`: the Alpine root download was refused
-  in this session. It passed in Stage I, and `sbm_parser` has not changed
+  in this session. It passed in Stage I, and `ruserbox-remote` has not changed
   since.
 
 **Not tested:**
@@ -352,7 +352,7 @@ VK_ICD_FILENAMES=…/lvp_icd.json xvfb-run -a -s '-screen 0 640x480x24' \
   cargo test --locked -p ruserbox --features sdf-validation present_ -- --ignored --test-threads=1
 VK_ICD_FILENAMES=… RUSERBOX_ZELLIJ=/path/to/zellij xvfb-run -a -s '-screen 0 640x480x24' \
   cargo test --locked -p ruserbox --features sdf-validation openssh_terminal_output -- --ignored
-cargo test --locked -p sbm_parser --test libvirt_driver -- --ignored
+cargo test --locked -p ruserbox-remote --test libvirt_driver -- --ignored
 sudo cargo test --locked -p ruserbox-storage --test recovery -- --ignored
 cargo run --release --locked -p ruserbox-storage --example storage_bench
 scripts/measure-deps.sh
@@ -365,7 +365,7 @@ committed; SHA-256 in [TESTING.md](TESTING.md#recorded-results)). The
 fixtures are:
 - `test/fixtures/storage/*.redb`;
 - `test/fixtures/backup/backup-age011.age` (password `fixture-password`);
-- `crates/sbm_parser/tests/fixtures/libvirt/node.xml`.
+- `crates/remote/tests/fixtures/libvirt/node.xml`.
 
 | Commit | Content |
 | --- | --- |

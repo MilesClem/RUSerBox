@@ -4,13 +4,13 @@
 
 use std::{num::NonZeroU64, path::Path};
 
-use server_box_monitor::metrics::{MetricsStore, Reading};
+use ruserbox_monitor::metrics::{MetricsStore, Reading};
 
 const BASE_MS: i64 = 1_760_000_000_000;
 
 fn copy() -> (tempfile::TempDir, std::path::PathBuf) {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../test/fixtures/storage/monitor-metrics-v2.redb");
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/monitor-metrics-v2.redb");
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("metrics.redb");
     std::fs::copy(source, &path).unwrap();

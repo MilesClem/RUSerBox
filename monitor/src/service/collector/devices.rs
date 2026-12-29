@@ -3,14 +3,14 @@ use std::{
     time::Duration,
 };
 
+use ruserbox_monitor::metrics::{INTERFACE_FLOOR_BPS, Reading};
 use ruserbox_protocol::metrics::{
     BatteryReading, BatteryStatus, GpuProcess, GpuReading, MountReading,
 };
-use sbm_parser::{
+use ruserbox_remote::{
     ServerStatus,
     types::{Battery, BatteryStatus as ParsedBatteryStatus, Disk, GpuItem},
 };
-use server_box_monitor::metrics::{INTERFACE_FLOOR_BPS, Reading};
 
 use super::{counters, percent};
 

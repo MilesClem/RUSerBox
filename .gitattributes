@@ -1,9 +1,9 @@
 # Test inputs the parsers read verbatim. The tests build and match marker lines
 # with "\n", so a CRLF checkout changes what they assert.
-crates/sbm_parser/tests/fixtures/** text eol=lf
-test/fixtures/** text eol=lf
+crates/remote/tests/fixtures/** text eol=lf
 
 # Byte-exact data the storage tests open; written by earlier releases and not
 # reproducible by the current code.
-test/fixtures/**/*.age -text
-test/fixtures/**/*.redb -text
+crates/storage/tests/fixtures/**/*.age -text
+crates/storage/tests/fixtures/**/*.redb -text
+monitor/tests/fixtures/**/*.redb -text

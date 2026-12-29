@@ -1,8 +1,8 @@
 use std::future::Future;
 use std::os::unix::fs::DirBuilderExt;
 
+use ruserbox_remote::script::shell_quote_unix as quote;
 use ruserbox_terminal::{Key, Modifiers};
-use sbm_parser::script::shell_quote_unix as quote;
 
 use super::*;
 use crate::services::{

@@ -50,9 +50,9 @@ The caller cancels an upload through its transfer token and awaits the outcome s
 
 ## Server administration
 
-The **Server** section of a saved machine runs the shared `sbm_parser` generators over the connection pool and shows what their parsers return. Nothing is installed on the server.
+The **Server** section of a saved machine runs the shared `ruserbox_remote` generators over the connection pool and shows what their parsers return. Nothing is installed on the server.
 
-- **Read status** runs `sbm_parser::script::status_program` through `sh -c`: the built-in fast probes behind the usual header, without the user's custom commands. The page shows host, OS, uptime, CPU, memory, filesystems and addresses. CPU use is the change between two readings, or the average since boot for the first reading.
+- **Read status** runs `ruserbox_remote::script::status_program` through `sh -c`: the built-in fast probes behind the usual header, without custom commands. The page shows host, OS, uptime, CPU, memory, deduplicated filesystems with proportional usage bars, and addresses. CPU use is the change between two readings, or the average since boot for the first reading.
 - **List services** detects the service managers with `service::DETECT_SCRIPT`, then runs one manager's listing commands on the same connection (`ConnectionPool::execute_batch`). Detection is by capability, not by PID 1 or a command on `PATH` alone: systemd needs `/run/systemd/system`, OpenRC its runtime directory, Dinit a control socket, s6 a scan directory with `.s6-svscan`, s6-rc a live directory. Every usable manager is reported; the default follows PID 1, then the order systemd, Dinit, s6-rc, OpenRC, s6. When several coexist (a Dinit user instance beside systemd, s6-rc over its s6 tree) the page offers the others and lists the one chosen. Unsupported managers (runit, launchd) are reported by name.
   - systemd: system and user units; enable/disable through unit files.
   - OpenRC: services and runlevel registration (`rc-update`).

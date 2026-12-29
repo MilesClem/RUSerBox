@@ -1,13 +1,13 @@
 use std::{fs, io, num::NonZeroU64, os::unix::fs::PermissionsExt, path::Path};
 
 use chrono::{DateTime, TimeDelta, Utc};
+use ruserbox_monitor::metrics::{
+    Aggregate, Error, HistoryPoint, MAX_HISTORY_BUCKETS, MAX_WRITE_BATCH, MetricsStore, Reading,
+    StretchTracker,
+};
 use ruserbox_protocol::{
     MetricsHistoryGpu, MetricsHistoryIface, MetricsHistoryMount, MetricsHistoryPoint,
     MetricsHistoryTemp,
-};
-use server_box_monitor::metrics::{
-    Aggregate, Error, HistoryPoint, MAX_HISTORY_BUCKETS, MAX_WRITE_BATCH, MetricsStore, Reading,
-    StretchTracker,
 };
 
 pub(crate) const DEFAULT_RETENTION_DAYS: u32 = 30;

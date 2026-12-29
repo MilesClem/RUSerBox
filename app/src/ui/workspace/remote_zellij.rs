@@ -121,21 +121,22 @@ impl WorkspaceUi {
             return;
         };
         let busy = self.client.storage_busy() || self.client.remote_busy();
-        let response = egui::Modal::new(egui::Id::new("terminate_zellij")).show(ui.ctx(), |ui| {
-            ui.heading("End remote Zellij session?");
-            ui.label(format!("{name} on {}", host.name));
-            ui.label("Every program running in the session stops.");
-            ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
-                    Some(false)
-                } else if ui.add_enabled(!busy, Button::new("End session")).clicked() {
-                    Some(true)
-                } else {
-                    None
-                }
-            })
-            .inner
-        });
+        let response =
+            egui::Modal::new(egui::Id::unique("terminate_zellij")).show(ui.ctx(), |ui| {
+                ui.heading("End remote Zellij session?");
+                ui.label(format!("{name} on {}", host.name));
+                ui.label("Every program running in the session stops.");
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        Some(false)
+                    } else if ui.add_enabled(!busy, Button::new("End session")).clicked() {
+                        Some(true)
+                    } else {
+                        None
+                    }
+                })
+                .inner
+            });
         if response.inner == Some(true) {
             let (host, name) = self.terminate_session.take().unwrap();
             match self.binary() {

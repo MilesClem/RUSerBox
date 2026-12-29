@@ -56,7 +56,7 @@ impl MonitorField {
     const ALL: [Self; 3] = [Self::Endpoint, Self::Pin, Self::Secret];
 
     fn id(self) -> Id {
-        Id::new(("monitor-editor", self))
+        Id::unique(("monitor-editor", self))
     }
 
     pub(super) fn mode(self) -> i32 {

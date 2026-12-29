@@ -516,10 +516,8 @@ impl ConnectionFactory {
             .filter(|ca| ca.matches(host))
             .cloned()
             .collect();
-        let mut config = client::Config {
-            keepalive_interval: policy.keepalive,
-            ..Default::default()
-        };
+        let mut config = client::Config::default();
+        config.keepalive_interval = policy.keepalive;
         // russh 0.65 also advertises the legacy ssh-rsa signature by
         // default. The shipping client's default policy requires RSA/SHA-2.
         config

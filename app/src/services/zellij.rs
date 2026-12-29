@@ -1,10 +1,10 @@
 //! One-shot management and independently owned PTYs for Zellij on a verified host.
 
+use ruserbox_remote::{script::shell_quote_unix, zellij as cli};
 use ruserbox_ssh::{
     ConnectionFactory, ConnectionPolicy, ConnectionRoute, ExecError, ExecOutput, Login, PtyRequest,
     SessionSlot,
 };
-use sbm_parser::{script::shell_quote_unix, zellij as cli};
 
 use super::terminal::{TerminalControl, TerminalTask};
 

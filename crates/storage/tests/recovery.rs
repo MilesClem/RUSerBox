@@ -18,7 +18,7 @@ use support::fixture_provider::FixtureProvider;
 use zeroize::Zeroizing;
 
 fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures/storage/client-v1.redb")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/client-v1.redb")
 }
 
 fn copy_of_fixture(dir: &Path) -> PathBuf {

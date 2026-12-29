@@ -7,14 +7,14 @@ use std::num::NonZeroU64;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use server_box_monitor::metrics::{Aggregate, Error, MetricsStore};
+use ruserbox_monitor::metrics::{Aggregate, Error, MetricsStore};
 
 fn budget() -> NonZeroU64 {
     NonZeroU64::new(10_000).unwrap()
 }
 
 fn fixture() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../test/fixtures/storage/monitor-metrics-v2.redb")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/monitor-metrics-v2.redb")
 }
 
 fn aggregate(n: i64) -> Aggregate {

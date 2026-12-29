@@ -1,5 +1,5 @@
 //! Server administration over pooled SSH connections, using the shared
-//! `sbm_parser` generators and parsers.
+//! `ruserbox_remote` generators and parsers.
 //!
 //! Status and service listings are read-only. A service action changes the
 //! server, runs only after the person confirms it, and is never repeated when
@@ -8,8 +8,7 @@
 
 use std::collections::HashMap;
 
-use ruserbox_ssh::{ExecError, ExecOutput};
-use sbm_parser::{
+use ruserbox_remote::{
     ServerStatus, SystemType,
     libvirt::{self, Guest, PowerAction, VirtError},
     output::CommandOutput,
@@ -19,6 +18,7 @@ use sbm_parser::{
         listing_commands, parse_listing, parse_probe,
     },
 };
+use ruserbox_ssh::{ExecError, ExecOutput};
 
 use super::connections::Batch;
 
@@ -38,6 +38,8 @@ pub struct StatusSummary {
     pub cpu_ticks: Option<(u64, u64)>,
     /// Used and total memory in KiB.
     pub memory: Option<(u64, u64)>,
+    /// Deduplicated total storage `(used_kib, size_kib)` across unique physical volumes.
+    pub storage_total: Option<(u64, u64)>,
     pub disks: Vec<DiskUse>,
     pub ips: Vec<String>,
 }
@@ -56,10 +58,12 @@ impl StatusSummary {
             let total = core.total();
             (total.saturating_sub(core.idle + core.iowait), total)
         });
-        let mut disks: Vec<DiskUse> = status
-            .disks
-            .iter()
-            .filter(|disk| disk.size > 0)
+        let mut unique_disks = ruserbox_remote::types::unique_storage_disks(&status.disks, false);
+        unique_disks.sort_by(|a, b| ruserbox_remote::fs_entry::compare_disks_by_usage(a, b));
+        let total_disk = ruserbox_remote::types::disk_total(&status.disks, false);
+        let storage_total = (total_disk.size > 0).then_some((total_disk.used, total_disk.size));
+        let disks: Vec<DiskUse> = unique_disks
+            .into_iter()
             .map(|disk| DiskUse {
                 mount: disk.mount.clone(),
                 used_kib: disk.used,
@@ -67,8 +71,6 @@ impl StatusSummary {
                 used_percent: disk.used_percent,
             })
             .collect();
-        disks.sort_by(|a, b| a.mount.cmp(&b.mount));
-        disks.dedup_by(|a, b| a.mount == b.mount);
         Self {
             host: status.host.clone(),
             system: status.sys.clone(),
@@ -84,6 +86,7 @@ impl StatusSummary {
                 };
                 (memory.total.saturating_sub(avail), memory.total)
             }),
+            storage_total,
             disks,
             ips: status.ips.clone(),
         }
@@ -105,15 +108,15 @@ impl StatusSummary {
 
 /// The status program, run through `sh` whatever the login shell is.
 pub fn status_command() -> String {
-    format!(
-        "sh -c {}",
-        shell_quote_unix(&status_program(SystemType::Linux))
-    )
+    format!("sh -c {}", shell_quote_unix(&status_program()))
 }
 
 pub fn parse_status_output(output: &ExecOutput) -> Result<StatusSummary, String> {
     let raw = parse_script_output(&String::from_utf8_lossy(&output.stdout));
-    let system = match raw.get(sbm_parser::commands::ECHO).map(|echo| echo.trim()) {
+    let system = match raw
+        .get(ruserbox_remote::commands::ECHO)
+        .map(|echo| echo.trim())
+    {
         Some("__linux") => SystemType::Linux,
         Some("__bsd") => SystemType::Bsd,
         _ => {
@@ -124,7 +127,7 @@ pub fn parse_status_output(output: &ExecOutput) -> Result<StatusSummary, String>
             ));
         }
     };
-    Ok(StatusSummary::from_status(&sbm_parser::parse_status(
+    Ok(StatusSummary::from_status(&ruserbox_remote::parse_status(
         system, &raw,
     )))
 }
@@ -312,7 +315,7 @@ fn stderr_suffix(stderr: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sbm_parser::service::{ServiceScope, ServiceState, ServiceUnitType};
+    use ruserbox_remote::service::{ServiceScope, ServiceState, ServiceUnitType};
 
     fn output(stdout: &str, stderr: &str, exit_status: u32) -> ExecOutput {
         ExecOutput {
@@ -326,7 +329,7 @@ mod tests {
     fn status_program_output_is_summarized() {
         let program = std::process::Command::new("sh")
             .arg("-c")
-            .arg(status_program(SystemType::Linux))
+            .arg(status_program())
             .output()
             .unwrap();
         let first =
@@ -350,7 +353,10 @@ mod tests {
     fn libvirt_listing_and_power_plans_follow_the_shared_rules() {
         assert_eq!(
             parse_guests(&output(
-                &format!("{}\n", sbm_parser::script::cmd_marker(libvirt::KEY_MISSING)),
+                &format!(
+                    "{}\n",
+                    ruserbox_remote::script::cmd_marker(libvirt::KEY_MISSING)
+                ),
                 "",
                 0
             ))

@@ -13,33 +13,27 @@
 /.claude/worktrees/
 /untranslated.json
 
-# Build outputs
+# Build and release outputs
 /target/
 /target-alpine/
 /build/
 /coverage/
-/android/build/
+/dist/
+/dist-monitor/
 
 # Android signing material and local SDK paths
 .env
 *.keystore
 *.jks
+*.idsig
 key.properties
-/android/local.properties
-
-# Leftovers from local Gradle builds
-/android/.gradle/
-/android/.kotlin/
-/android/app/
-/android/gradle/
-/android/gradlew
-/android/gradlew.bat
 
 # Local application and Monitor state
 /monitor-data/
 credentials.key
 *.redb
-!test/fixtures/storage/*.redb
+!crates/storage/tests/fixtures/*.redb
+!monitor/tests/fixtures/*.redb
 *.db
 *.db-shm
 *.db-wal

@@ -65,17 +65,17 @@ dependencies, and driven by evidence.
 
 | Subsystem | Location | Owns |
 | --- | --- | --- |
-| Android platform | `app/src/platform`, `android/java` | lifecycle, native window, input/IME, JNI, SAF, Keystore, system fonts |
+| Android platform | `app/src/platform`, `app/java/dev/milesarch/ruserbox` | lifecycle, native window, input/IME, JNI, SAF, Keystore, system fonts |
 | Runtime and services | `app/src/services` | tasks, cancellation, jobs; connection resolution, SSH/SFTP workflows, terminal tabs, Zellij, admin |
 | UI | `app/src/ui` | egui layout; emits operations and presents state only |
-| Graphics and glyph engine | `app/src/graphics` (`terminal/` = atlas, compute, renderer) | the one Vulkan context and allocator, surface, frames, synchronization, egui and terminal drawing |
+| Graphics and glyph engine | `app/src/graphics` (`terminal/` = atlas, compute, renderer) | the one Vulkan context and allocator, surface, frames, synchronization, native egui and terminal drawing |
 | SSH | `crates/ssh` | transport, trust, authentication, channels, pool, SFTP |
-| Terminal core | `crates/terminal` | VT parsing, grid, scrollback, reflow, selection, search, input encoding; no ash/egui/Android/redb/russh |
+| Terminal core | `crates/terminal` | VT parsing, grid, scrollback, reflow, selection, SIMD search, input encoding; no ash/egui/Android/redb/russh |
 | Font CPU engine | `crates/fonts` | shaping, metrics, outlines, MSDF edge coloring; no Vulkan |
 | Storage | `crates/storage` | redb transactions, rkyv archives, AEAD, migrations, backups |
-| Administration | `crates/sbm_parser` | init detection and service management, libvirt, status programs and parsers |
+| Remote & Administration | `crates/remote` | init detection and service management, libvirt, status programs/parsers, and `eza`/`fd`/`ripgrep`/`dust` filesystem helpers |
 | Protocol | `crates/protocol` | Monitor wire types, versions, capabilities |
-| Monitor | `monitor`, `crates/sbm_native` | collection, API, authentication, history; links no Android/egui/Vulkan/font code |
+| Monitor | `monitor` | native Linux collection (`src/native.rs`), API, authentication, history; links no Android/egui/Vulkan/font code |
 
 ## 4. Graphics requirements
 
@@ -166,23 +166,25 @@ dependencies, and driven by evidence.
 
 ## 7. Build, packaging and identity
 
-- **Identity.** Package `tech.lolli.toolbox`. `versionCode` increases with
-  every distributed build (Stage I 193214, Stage II 193216). The signing
-  lineage must be kept, and release keys come only from the environment.
-- **APK checks.** Every APK is checked by `scripts/verify-native-apk.py`:
-  - manifest, including the Vulkan 1.3 `uses-feature`;
-  - DEX and JNI exports;
-  - one arm64 library, stored and page-aligned;
+- **Identity.** Package `dev.milesarch.ruserbox`. `versionCode` increases with
+  every distributed build (`10000` for `0.1.0`). The signing lineage is
+  verified via `RUSERBOX_SIGNING_CERT_SHA256`, and release keys come only from
+  the environment.
+- **APK checks.** Every APK is verified by `scripts/android.py verify`:
+  - manifest, including `dev.milesarch.ruserbox`, `extractNativeLibs="false"`,
+    and Vulkan 1.3 `uses-feature`;
+  - DEX classes (`dev.milesarch.ruserbox.*`) and `Java_dev_milesarch_ruserbox_*` JNI exports;
+  - one arm64 library, stored uncompressed and 16 KiB page-aligned;
   - 16 KiB ELF `LOAD` alignment;
-  - signature.
+  - bundled Hack Nerd Font and Gruvbox notices;
+  - V2/V3 signature and certificate lineage.
 
 ## 8. Deviations and open items
 
 - **V10 source.** `RUSerBox_V10.md` is unavailable; this file replaces it.
 - **Removed by instruction.** Proxmox VE, Redfish, procd, Windows
-  administration and the unused `sbm_parser` modules (Stage I); the unused
-  WebDAV sync engine (Stage II).
-  - `SystemType::Windows` stays as an inert stored value.
+  administration, legacy parser modules, and WebDAV sync were removed.
+  - `SystemType` covers `Linux` and `Bsd`.
 - **Not implemented.**
   - Monitor alerts.
   - Color-glyph rendering.

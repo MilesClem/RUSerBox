@@ -177,7 +177,7 @@ fn next_id() -> Result<i64, Error> {
         let initial = (u64::from_ne_bytes(random) >> 2) as i64 + 1;
         NEXT_ID.get_or_init(|| AtomicI64::new(initial))
     };
-    ids.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+    ids.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
         .map_err(|_| Error::Unavailable)
 }
 
@@ -242,7 +242,7 @@ fn retire(request: &Request, status: Status) {
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_tech_lolli_toolbox_RemoteOperationsService_nativeLeaseExists(
+extern "system" fn Java_dev_milesarch_ruserbox_RemoteOperationsService_nativeLeaseExists(
     _env: *mut sys::JNIEnv,
     _class: sys::jclass,
     id: i64,
@@ -257,7 +257,7 @@ extern "system" fn Java_tech_lolli_toolbox_RemoteOperationsService_nativeLeaseEx
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_tech_lolli_toolbox_RemoteOperationsService_nativeEvent(
+extern "system" fn Java_dev_milesarch_ruserbox_RemoteOperationsService_nativeEvent(
     _env: *mut sys::JNIEnv,
     _class: sys::jclass,
     id: i64,

@@ -177,7 +177,7 @@ impl Cipher {
         bytes.as_mut_slice().zeroize();
         let sequence = self
             .sequence
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| Error::NonceExhausted)?;
         let mut nonce = [0; 12];
         nonce[4..].copy_from_slice(&sequence.to_be_bytes());

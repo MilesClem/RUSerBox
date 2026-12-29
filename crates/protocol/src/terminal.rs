@@ -5,7 +5,7 @@ use serde_json::Value;
 
 pub const TICKET_PATH: &str = "/api/v1/ws-ticket";
 pub const SOCKET_PATH: &str = "/api/v1/terminal/ws";
-pub const TICKET_SUBPROTOCOL_PREFIX: &str = "sbm-ticket.";
+pub const TICKET_SUBPROTOCOL_PREFIX: &str = "ruserbox-ticket.";
 
 #[derive(Deserialize, Serialize)]
 pub struct TicketResponse {

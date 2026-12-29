@@ -1,0 +1,1 @@
+../../fonts/Hack-Nerd-Font-LICENSE.txt

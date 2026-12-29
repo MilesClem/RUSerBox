@@ -316,7 +316,7 @@ impl Inspector {
         let rect = area.rect;
         let input = ui.interact(
             rect,
-            ui.id().with("terminal-selection"),
+            ui.scope_id().with("terminal-selection"),
             Sense::click_and_drag(),
         );
         if input.drag_started() {
