@@ -1,4 +1,4 @@
-.PHONY: test clippy audit deps check-android apk-debug apk-release monitor
+.PHONY: test clippy audit deps check-android pgo-train apk-debug apk-release monitor
 
 test:
 	tini -s -- cargo test --locked --workspace --no-fail-fast
@@ -15,11 +15,14 @@ deps:
 check-android:
 	python3 scripts/android.py check
 
+pgo-train:
+	python3 scripts/android.py pgo-train
+
 apk-debug:
 	python3 scripts/android.py build --profile debug
 
 apk-release:
-	python3 scripts/android.py build --profile release
+	python3 scripts/android.py build --profile release --pgo auto
 
 monitor:
-	cargo build --locked --release -p ruserbox-monitor
+	python3 scripts/android.py build-monitor --pgo auto

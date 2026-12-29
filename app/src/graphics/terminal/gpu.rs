@@ -353,7 +353,7 @@ impl Atlas {
         Ok(())
     }
 
-    pub fn set_format(&mut self, format: vk::Format) -> Result<()> {
+    pub fn set_format(&mut self, format: vk::Format, render_pass: vk::RenderPass) -> Result<()> {
         if self.paint_format == format {
             return Ok(());
         }
@@ -362,6 +362,7 @@ impl Atlas {
             dev,
             self.render_layout,
             format,
+            render_pass,
             include_bytes!(concat!(env!("OUT_DIR"), "/terminal.vert.spv")),
             include_bytes!(concat!(env!("OUT_DIR"), "/terminal.frag.spv")),
         )?;

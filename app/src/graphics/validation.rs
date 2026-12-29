@@ -214,36 +214,71 @@ fn present_color(
 }
 
 #[test]
-#[ignore = "requires an unobscured 24-bit X11 test display, Vulkan 1.3 and Khronos validation layers"]
+#[ignore = "requires an unobscured 24-bit X11 test display, Vulkan 1.1+ and Khronos validation layers"]
 fn present_readback_and_resize_with_sync_validation() {
-    present_readback_and_resize(true);
+    present_readback_and_resize(vk::API_VERSION_1_3, true, true);
 }
 
 /// The path of Android 13 drivers without `VK_EXT_swapchain_maintenance1`:
 /// present semaphores are reused per image and retired swapchains wait for
 /// the present queue. Synchronization validation must stay silent.
 #[test]
-#[ignore = "requires an unobscured 24-bit X11 test display, Vulkan 1.3 and Khronos validation layers"]
+#[ignore = "requires an unobscured 24-bit X11 test display, Vulkan 1.1+ and Khronos validation layers"]
 fn present_without_presentation_fences_with_sync_validation() {
-    present_readback_and_resize(false);
+    present_readback_and_resize(vk::API_VERSION_1_3, false, true);
 }
 
-fn present_readback_and_resize(present_fences: bool) {
+/// Pure Vulkan 1.1 compatibility path: `api_version = 1.1`, `VkRenderPass` +
+/// per-image `VkFramebuffer`, no `dynamicRendering`, no `swapchain_maintenance1`.
+#[test]
+#[ignore = "requires an unobscured 24-bit X11 test display, Vulkan 1.1+ and Khronos validation layers"]
+fn present_vulkan_11_render_pass_with_sync_validation() {
+    present_readback_and_resize(vk::API_VERSION_1_1, false, false);
+}
+
+/// Vulkan 1.1 with `VK_KHR_dynamic_rendering` (if advertised by the driver,
+/// otherwise cleanly falls back to `VkRenderPass`).
+#[test]
+#[ignore = "requires an unobscured 24-bit X11 test display, Vulkan 1.1+ and Khronos validation layers"]
+fn present_vulkan_11_dynamic_khr_with_sync_validation() {
+    present_readback_and_resize(vk::API_VERSION_1_1, false, true);
+}
+
+fn present_readback_and_resize(
+    max_api_version: u32,
+    present_fences: bool,
+    allow_dynamic_rendering: bool,
+) {
     use crate::theme::{Brightness, Surfaces, Theme};
 
     let dark = Theme::default().resolve(Brightness::Dark).surfaces;
     let light = Theme::default().resolve(Brightness::Light).surfaces;
     let window = TestWindow::new();
-    let owner =
-        InstanceOwner::with_present_fences(khr::xlib_surface::NAME, present_fences).unwrap();
+    let owner = InstanceOwner::with_options(
+        khr::xlib_surface::NAME,
+        max_api_version,
+        present_fences,
+        allow_dynamic_rendering,
+    )
+    .unwrap();
     let messages = Messages::new(&owner);
     let mut renderer = Renderer::new(window.surface(owner.clone()), size(80, 64), None).unwrap();
     eprintln!(
-        "WSI device: {} (presentation fences: {})",
-        renderer.ctx.name, renderer.ctx.present_fences
+        "WSI device: {} (Vulkan {}.{}, mode: {}, presentation fences: {})",
+        renderer.ctx.name,
+        vk::api_version_major(renderer.ctx.api_version),
+        vk::api_version_minor(renderer.ctx.api_version),
+        renderer.ctx.render_mode.label(),
+        renderer.ctx.present_fences
     );
     if !present_fences {
         assert!(!renderer.ctx.present_fences);
+    }
+    if !allow_dynamic_rendering {
+        assert!(renderer.ctx.render_mode.uses_render_pass());
+    }
+    if max_api_version == vk::API_VERSION_1_1 {
+        assert_eq!(renderer.ctx.api_version, vk::API_VERSION_1_1);
     }
     for (round, (w, h)) in [(80, 64), (120, 72), (192, 96)].into_iter().enumerate() {
         if round > 0 {

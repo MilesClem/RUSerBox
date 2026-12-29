@@ -5,7 +5,7 @@
 Run from the repository root. Tini reaps detached test children on Linux.
 OpenSSH tests start isolated servers with temporary keys. Set `RUSERBOX_SSHD`
 to an absolute server path if needed. The Vulkan test uses a 24-bit X11 window,
-a Vulkan 1.3 driver and Khronos core and synchronization validation.
+a Vulkan 1.1+ driver and Khronos core and synchronization validation.
 
 ```sh
 tini -s -- cargo test --locked --workspace --no-fail-fast
@@ -39,8 +39,11 @@ is `17621ad2e38a83688202117599857212a65434ae0562752a38167537a6c35cbd`.
 The Conduit design reference is `9cd2ff9174e4ee8e9f679d1da6aa4aa0edcf742`.
 [foot](https://codeberg.org/dnkl/foot) · [Conduit](https://github.com/gwitko/Conduit/tree/9cd2ff9174e4ee8e9f679d1da6aa4aa0edcf742)
 
-The `present_` pair runs the same presentation, production distance-field
-oracle, terminal and egui fixture with and without `VK_EXT_swapchain_maintenance1` presentation fences.
+The `present_` suite runs the same presentation, production distance-field
+oracle, terminal and egui fixture across four Vulkan paths: Vulkan 1.3 core
+dynamic rendering with and without `VK_EXT_swapchain_maintenance1` presentation
+fences, Vulkan 1.1 `VK_KHR_dynamic_rendering`, and pure Vulkan 1.1
+`VkRenderPass` + `VkFramebuffer`.
 `openssh_terminal_output_reaches_the_vulkan_renderer` takes the grid of a
 live SSH session and checks the presented pixels; with `sdf-validation` and a
 `DISPLAY`, the Zellij test also renders the reattached pane. Host Vulkan runs
@@ -104,7 +107,7 @@ the earlier local `vendor/jni-macros` patch.
 ## Device acceptance procedure
 
 No Android device has run RUSerBox yet. Use a real ARM64 phone with
-Vulkan 1.3 and Android 13 or later, and record the following:
+Vulkan 1.1+ and Android 13 or later, and record the following:
 
 - the commit and APK SHA-256;
 - `adb shell getprop ro.product.model` and `ro.build.version.release`;
@@ -123,7 +126,7 @@ Pass each item and note the logcat result.
 
 1. **Startup.** The app starts with no fatal error or tombstone.
    - An unsupported GPU must show "this device cannot run RUSerBox's Vulkan
-     1.3 renderer (…)" naming the missing requirement.
+     renderer (…)" naming the missing requirement.
 2. **Storage.**
    - Create a machine.
    - Force-stop with `adb shell am force-stop dev.milesarch.ruserbox` and

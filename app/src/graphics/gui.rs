@@ -1,5 +1,5 @@
-//! Native Vulkan 1.3 dynamic-rendering overlay for `egui`, sharing `Context`'s
-//! `gpu-allocator` instance without external renderer wrappers.
+//! Native Vulkan 1.1+ overlay for `egui` (dynamic rendering or render pass),
+//! sharing `Context`'s `gpu-allocator` instance without external renderer wrappers.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -292,7 +292,11 @@ pub(super) struct GuiRenderer {
 }
 
 impl GuiRenderer {
-    pub fn new(ctx: &Arc<Context>, format: vk::Format) -> Result<Self> {
+    pub fn new(
+        ctx: &Arc<Context>,
+        format: vk::Format,
+        render_pass: vk::RenderPass,
+    ) -> Result<Self> {
         let dev = &ctx.device;
         let bindings = [vk::DescriptorSetLayoutBinding::default()
             .binding(0)
@@ -345,7 +349,7 @@ impl GuiRenderer {
                 return Err(err.into());
             }
         };
-        let pipeline = match create_egui_pipeline(dev, pipeline_layout, format) {
+        let pipeline = match create_egui_pipeline(dev, pipeline_layout, format, render_pass) {
             Ok(pipeline) => pipeline,
             Err(err) => {
                 unsafe {
@@ -834,6 +838,7 @@ fn create_egui_pipeline(
     dev: &ash::Device,
     layout: vk::PipelineLayout,
     format: vk::Format,
+    render_pass: vk::RenderPass,
 ) -> Result<vk::Pipeline> {
     let vertex = Shader::new(
         dev,
@@ -895,7 +900,7 @@ fn create_egui_pipeline(
     let formats = [format];
     let mut rendering =
         vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&formats);
-    let info = vk::GraphicsPipelineCreateInfo::default()
+    let mut info = vk::GraphicsPipelineCreateInfo::default()
         .stages(&stages)
         .vertex_input_state(&input)
         .input_assembly_state(&assembly)
@@ -904,8 +909,12 @@ fn create_egui_pipeline(
         .multisample_state(&multisampling)
         .color_blend_state(&blend)
         .dynamic_state(&dynamic)
-        .layout(layout)
-        .push_next(&mut rendering);
+        .layout(layout);
+    if render_pass != vk::RenderPass::null() {
+        info = info.render_pass(render_pass).subpass(0);
+    } else {
+        info = info.push_next(&mut rendering);
+    }
     one_pipeline(dev, unsafe {
         dev.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
     })

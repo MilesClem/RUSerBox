@@ -1,4 +1,4 @@
-use ash::{Device, vk};
+use ash::vk;
 use std::sync::Arc;
 
 use super::{
@@ -173,7 +173,7 @@ impl Renderer {
             all(test, target_os = "linux", feature = "sdf-validation")
         ))]
         if let (Some(terminal), Some(chain)) = (&mut self.terminal, &chain) {
-            terminal.set_format(chain.format)?;
+            terminal.set_format(chain.format, chain.render_pass)?;
         }
         self.chain = chain;
         Ok(())
@@ -260,7 +260,11 @@ impl Renderer {
             .as_ref()
             .is_none_or(|gui| gui.format != chain.format)
         {
-            self.gui = Some(GuiRenderer::new(&self.ctx, chain.format)?);
+            self.gui = Some(GuiRenderer::new(
+                &self.ctx,
+                chain.format,
+                chain.render_pass,
+            )?);
         }
         self.gui
             .as_mut()
@@ -292,7 +296,7 @@ impl Renderer {
             self.terminal = Some(TerminalRenderer::new(self.ctx.clone())?);
         }
         let terminal = self.terminal.as_mut().unwrap();
-        terminal.set_format(chain.format)?;
+        terminal.set_format(chain.format, chain.render_pass)?;
         terminal.prepare(view);
         Ok(())
     }
@@ -407,7 +411,7 @@ impl Renderer {
                     .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
             )?;
             record(
-                dev,
+                &self.ctx,
                 frame.cmd,
                 chain,
                 i,
@@ -486,7 +490,7 @@ impl Renderer {
 }
 
 fn record(
-    dev: &Device,
+    ctx: &Context,
     cmd: vk::CommandBuffer,
     chain: &Swapchain,
     index: usize,
@@ -497,79 +501,115 @@ fn record(
     ))]
     mut layers: Layers<'_>,
 ) -> Result<()> {
-    let barrier = vk::ImageMemoryBarrier::default()
-        .image(chain.images[index])
-        .subresource_range(color_range())
-        .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-        .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED);
-    let output = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT;
+    use super::context::RenderMode;
+
+    let dev = &ctx.device;
+    let [r, g, b] = attachment_rgb(chain.format, colors.canvas);
+    let clear = vk::ClearValue {
+        color: vk::ClearColorValue {
+            float32: [r, g, b, 1.0],
+        },
+    };
+    #[cfg(any(
+        target_os = "android",
+        all(test, target_os = "linux", feature = "sdf-validation")
+    ))]
+    if let Some((terminal, slot)) = &mut layers.terminal {
+        terminal.record_compute(cmd, *slot)?;
+    }
+
     unsafe {
-        // The whole image is redrawn. Acquisition still orders this layout transition.
-        let begin = barrier
-            .old_layout(vk::ImageLayout::UNDEFINED)
-            .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-            .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE);
-        dev.cmd_pipeline_barrier(
-            cmd,
-            output,
-            output,
-            vk::DependencyFlags::empty(),
-            &[],
-            &[],
-            &[begin],
-        );
-        let [r, g, b] = attachment_rgb(chain.format, colors.canvas);
-        let clear = vk::ClearValue {
-            color: vk::ClearColorValue {
-                float32: [r, g, b, 1.0],
-            },
-        };
-        let attachments = [vk::RenderingAttachmentInfo::default()
-            .image_view(chain.views[index])
-            .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-            .load_op(vk::AttachmentLoadOp::CLEAR)
-            .store_op(vk::AttachmentStoreOp::STORE)
-            .clear_value(clear)];
-        let info = vk::RenderingInfo::default()
-            .render_area(vk::Rect2D::default().extent(chain.size))
-            .layer_count(1)
-            .color_attachments(&attachments);
-        #[cfg(any(
-            target_os = "android",
-            all(test, target_os = "linux", feature = "sdf-validation")
-        ))]
-        if let Some((terminal, slot)) = &mut layers.terminal {
-            terminal.record_compute(cmd, *slot)?;
+        match &ctx.render_mode {
+            RenderMode::DynamicCore | RenderMode::DynamicKhr(_) => {
+                let barrier = vk::ImageMemoryBarrier::default()
+                    .image(chain.images[index])
+                    .subresource_range(color_range())
+                    .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                    .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED);
+                let output = vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT;
+                // The whole image is redrawn. Acquisition still orders this layout transition.
+                let begin = barrier
+                    .old_layout(vk::ImageLayout::UNDEFINED)
+                    .new_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    .dst_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE);
+                dev.cmd_pipeline_barrier(
+                    cmd,
+                    output,
+                    output,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &[begin],
+                );
+                let attachments = [vk::RenderingAttachmentInfo::default()
+                    .image_view(chain.views[index])
+                    .image_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    .load_op(vk::AttachmentLoadOp::CLEAR)
+                    .store_op(vk::AttachmentStoreOp::STORE)
+                    .clear_value(clear)];
+                let info = vk::RenderingInfo::default()
+                    .render_area(vk::Rect2D::default().extent(chain.size))
+                    .layer_count(1)
+                    .color_attachments(&attachments);
+                match &ctx.render_mode {
+                    RenderMode::DynamicCore => dev.cmd_begin_rendering(cmd, &info),
+                    RenderMode::DynamicKhr(khr) => khr.cmd_begin_rendering(cmd, &info),
+                    RenderMode::RenderPass => unreachable!(),
+                }
+                #[cfg(any(
+                    target_os = "android",
+                    all(test, target_os = "linux", feature = "sdf-validation")
+                ))]
+                {
+                    if let Some((terminal, slot)) = layers.terminal {
+                        terminal.record_draw(cmd, slot, chain.size);
+                    }
+                    if let Some((gui, data, fence)) = layers.gui {
+                        gui.record(cmd, chain.size, fence, data)?;
+                    }
+                }
+                match &ctx.render_mode {
+                    RenderMode::DynamicCore => dev.cmd_end_rendering(cmd),
+                    RenderMode::DynamicKhr(khr) => khr.cmd_end_rendering(cmd),
+                    RenderMode::RenderPass => unreachable!(),
+                }
+                let end = barrier
+                    .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
+                    .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
+                    .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE);
+                dev.cmd_pipeline_barrier(
+                    cmd,
+                    output,
+                    vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &[end],
+                );
+            }
+            RenderMode::RenderPass => {
+                let clear_values = [clear];
+                let pass_info = vk::RenderPassBeginInfo::default()
+                    .render_pass(chain.render_pass)
+                    .framebuffer(chain.framebuffers[index])
+                    .render_area(vk::Rect2D::default().extent(chain.size))
+                    .clear_values(&clear_values);
+                dev.cmd_begin_render_pass(cmd, &pass_info, vk::SubpassContents::INLINE);
+                #[cfg(any(
+                    target_os = "android",
+                    all(test, target_os = "linux", feature = "sdf-validation")
+                ))]
+                {
+                    if let Some((terminal, slot)) = layers.terminal {
+                        terminal.record_draw(cmd, slot, chain.size);
+                    }
+                    if let Some((gui, data, fence)) = layers.gui {
+                        gui.record(cmd, chain.size, fence, data)?;
+                    }
+                }
+                dev.cmd_end_render_pass(cmd);
+            }
         }
-        dev.cmd_begin_rendering(cmd, &info);
-        #[cfg(any(
-            target_os = "android",
-            all(test, target_os = "linux", feature = "sdf-validation")
-        ))]
-        if let Some((terminal, slot)) = layers.terminal {
-            terminal.record_draw(cmd, slot, chain.size);
-        }
-        #[cfg(any(
-            target_os = "android",
-            all(test, target_os = "linux", feature = "sdf-validation")
-        ))]
-        if let Some((gui, data, fence)) = layers.gui {
-            gui.record(cmd, chain.size, fence, data)?;
-        }
-        dev.cmd_end_rendering(cmd);
-        let end = barrier
-            .old_layout(vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL)
-            .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
-            .src_access_mask(vk::AccessFlags::COLOR_ATTACHMENT_WRITE);
-        dev.cmd_pipeline_barrier(
-            cmd,
-            output,
-            vk::PipelineStageFlags::BOTTOM_OF_PIPE,
-            vk::DependencyFlags::empty(),
-            &[],
-            &[],
-            &[end],
-        );
     }
     Ok(())
 }

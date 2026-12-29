@@ -22,17 +22,18 @@ fn main() {
         let shader = format!("shaders/{name}");
         let artifact = out.join(format!("{name}.spv"));
         println!("cargo:rerun-if-changed={shader}");
-        // SPIR-V 1.6 can encode literal workgroup sizes with LocalSizeId, which requires maintenance4.
+        // SPIR-V 1.3 is the core SPIR-V version for Vulkan 1.1 and stays
+        // forward-compatible with Vulkan 1.2 and 1.3 without maintenance4.
         run(Command::new(&compiler)
             .args([
-                "--target-env=vulkan1.3",
-                "--target-spv=spv1.5",
+                "--target-env=vulkan1.1",
+                "--target-spv=spv1.3",
                 &shader,
                 "-o",
             ])
             .arg(&artifact));
         run(Command::new(&validator)
-            .args(["--target-env", "vulkan1.3"])
+            .args(["--target-env", "vulkan1.1"])
             .arg(artifact));
     }
 }

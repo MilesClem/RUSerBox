@@ -199,7 +199,7 @@ async fn workspace_bounds_opening_attempts_and_cancels_before_network_access() {
 /// pixels read back from the presented window.
 #[cfg(feature = "sdf-validation")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires Linux OpenSSH sshd, an X11 test display, Vulkan 1.3 and Khronos validation layers"]
+#[ignore = "requires Linux OpenSSH sshd, an X11 test display, Vulkan 1.1+ and Khronos validation layers"]
 async fn openssh_terminal_output_reaches_the_vulkan_renderer() {
     let grid = tokio::time::timeout(Duration::from_secs(20), async {
         let fixture = OpenSsh::new().await;

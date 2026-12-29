@@ -126,8 +126,8 @@ impl TerminalRenderer {
         self.scene.remaining && self.update_submitted
     }
 
-    pub fn set_format(&mut self, format: vk::Format) -> Result<()> {
-        self.gpu.set_format(format)
+    pub fn set_format(&mut self, format: vk::Format, render_pass: vk::RenderPass) -> Result<()> {
+        self.gpu.set_format(format, render_pass)
     }
 
     /// Called after the frame fence. Modifies only that slot's mapped uploads.

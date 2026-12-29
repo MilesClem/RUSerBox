@@ -32,7 +32,7 @@ jobs:
           test "$tag_version" = "$manifest_ver"
           test "$tag_version" = "$cargo_ver"
       - name: Install the pinned Rust toolchain
-        run: rustup toolchain install "$(python3 scripts/android.py toolchain rust_channel)" --profile minimal -c clippy --no-self-update
+        run: rustup toolchain install "$(python3 scripts/android.py toolchain rust_channel)" --profile minimal -c clippy -c llvm-tools --no-self-update
       - name: Read the pinned JDK
         id: jdk
         run: |
@@ -60,23 +60,30 @@ jobs:
           python3 scripts/android.py audit
           python3 scripts/android.py deps
           python3 scripts/android.py check --offline
-      - name: Build, 16 KiB align, V2/V3 sign, and verify release APK
+      - name: Build (Fat LTO + PGO), 16 KiB align, V2/V3 sign, and verify release APK
         env:
           RUSERBOX_KEYSTORE_BASE64: ${{ secrets.RUSERBOX_KEYSTORE_BASE64 }}
           CARGO_APK_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RUSERBOX_KEYSTORE_PASSWORD }}
           CARGO_APK_RELEASE_KEY_ALIAS: ${{ secrets.RUSERBOX_KEY_ALIAS }}
           CARGO_APK_RELEASE_KEY_PASSWORD: ${{ secrets.RUSERBOX_KEY_PASSWORD }}
           RUSERBOX_SIGNING_CERT_SHA256: ${{ vars.RUSERBOX_SIGNING_CERT_SHA256 }}
+          RUSERBOX_PGO_PROFILE_BASE64: ${{ vars.RUSERBOX_PGO_PROFILE_BASE64 }}
         run: |
           set -euo pipefail
           : "${RUSERBOX_KEYSTORE_BASE64:?Configure RUSERBOX_KEYSTORE_BASE64 secret}"
           : "${CARGO_APK_RELEASE_KEYSTORE_PASSWORD:?Configure RUSERBOX_KEYSTORE_PASSWORD secret}"
           ks_path="$RUNNER_TEMP/release-signing.jks"
-          trap 'rm -f -- "$ks_path"' EXIT
+          pgo_path="$RUNNER_TEMP/device.profdata"
+          trap 'rm -f -- "$ks_path" "$pgo_path"' EXIT
           printf '%s' "$RUSERBOX_KEYSTORE_BASE64" | base64 -d > "$ks_path"
           chmod 600 "$ks_path"
           export CARGO_APK_RELEASE_KEYSTORE="$ks_path"
-          python3 scripts/android.py build --profile release --offline --out-dir dist
+          pgo_args=(--pgo auto)
+          if [ -n "${RUSERBOX_PGO_PROFILE_BASE64:-}" ]; then
+            printf '%s' "$RUSERBOX_PGO_PROFILE_BASE64" | base64 -d > "$pgo_path"
+            pgo_args=(--pgo auto --pgo-profile "$pgo_path")
+          fi
+          python3 scripts/android.py build --profile release --offline "${pgo_args[@]}" --out-dir dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ruserbox-android-release
@@ -84,22 +91,16 @@ jobs:
 
   release-monitor:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
-        run: rustup toolchain install "$(python3 scripts/android.py toolchain rust_channel)" --profile minimal --no-self-update
-      - name: Build stripped Linux x86_64 Monitor binary
+        run: rustup toolchain install "$(python3 scripts/android.py toolchain rust_channel)" --profile minimal -c llvm-tools --no-self-update
+      - name: Build stripped Fat LTO + PGO Linux x86_64 Monitor binary
         run: |
-          version="$(python3 scripts/android.py toolchain cargo_version)"
-          cargo build --locked --release -p ruserbox-monitor
-          mkdir -p dist-monitor
-          out="dist-monitor/ruserbox-monitor-${version}-linux-x86_64"
-          cp target/release/ruserbox-monitor "$out"
-          chmod 755 "$out"
-          (cd dist-monitor && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
+          python3 scripts/android.py build-monitor --pgo auto --out-dir dist-monitor
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ruserbox-monitor-release

@@ -34,17 +34,17 @@ dependencies, and driven by evidence.
 | --- | --- | --- |
 | Language / ABI / target | Rust; `arm64-v8a` only; `aarch64-linux-android`; API 33+ | packaged |
 | Activity | NativeActivity + `android-activity`; minimal Java (IME `InputConnection`, SAF, Keystore, notifications, accessibility) | packaged |
-| Build | `cargo-apk2`, `cargo-ndk`, NDK r28 Clang/LLD, SDK build-tools; `Cargo.lock` committed, `--locked` everywhere | packaged |
+| Build | `cargo-apk2`, `cargo-ndk`, NDK r28 Clang/LLD, SDK build-tools; `Cargo.lock` committed, `--locked` everywhere; Release builds use Fat LTO + LLVM PGO | packaged |
 | Async | Tokio | host-tested |
-| Graphics | Vulkan 1.3 via ash, `gpu-allocator`, Dynamic Rendering, legacy barriers / `vkQueueSubmit` / binary semaphores / fences (no Synchronization2), FIFO, 2 frames in flight | host-tested (lavapipe) |
-| GUI | egui + egui-ash-renderer, sharing the one context and allocator | host-tested |
-| Shaders | GLSL → `glslc` → `spirv-val`, at build time | packaged |
+| Graphics | Vulkan 1.1+ via ash, `gpu-allocator`, adaptive Dynamic Rendering (1.3 core / `VK_KHR_dynamic_rendering`) or Vulkan 1.1 `VkRenderPass` + `VkFramebuffer`, legacy barriers / `vkQueueSubmit` / binary semaphores / fences (no Synchronization2), FIFO, 2 frames in flight | host-tested (lavapipe, 1.1 & 1.3) |
+| GUI | egui 0.38 with native Vulkan 1.1+ overlay (`app/src/graphics/gui.rs`), sharing the one context and allocator | host-tested |
+| Shaders | GLSL → `glslc` → `spirv-val` (Vulkan 1.1 / SPIR-V 1.3), at build time | packaged |
 | Terminal | foot-derived Rust VT engine and cell grid; custom Vulkan renderer straight to the swapchain | host-tested |
-| Fonts | NDK Font API discovery → HarfRust → skrifa/read-fonts → CPU outline prep and edge coloring → GPU compute MSDF → bounded paged atlas | host-tested (bundled faces); NDK path compiled only |
+| Fonts | NDK Font API discovery → unified HarfRust / skrifa / read-fonts → CPU outline prep and edge coloring → GPU compute MSDF → bounded paged atlas; Hack Nerd Font Mono bundled | host-tested (bundled faces); NDK path compiled only |
 | SSH / SFTP / crypto | russh, russh-sftp, ring | host-tested (real sshd) |
 | Multiplexer | remote Zellij only | host-tested (Zellij 0.46.1) |
-| Client storage | redb native API (`=5.0.0`), rkyv + bytecheck (little-endian, aligned, 32-bit relative offsets), record AEAD (AES-256-GCM) + HKDF, Keystore-wrapped master key | host-tested |
-| Backup | age passphrase envelope (scrypt, armored) around gzip, inside `crates/storage` | host-tested |
+| Client storage | redb native API (`5.0`), rkyv + bytecheck (little-endian, aligned, 32-bit relative offsets), record AEAD (AES-256-GCM) + HKDF, Keystore-wrapped master key | host-tested |
+| Backup | clean-room age v1 passphrase envelope (scrypt, armored) around gzip, inside `crates/storage` | host-tested |
 | Monitor | independent Linux service; own redb/rkyv database; existing HTTP/JSON/WebSocket contract | host-tested |
 | Administration | systemd, OpenRC, Dinit, s6/s6-rc; libvirt only through `virsh` | host-tested (real Dinit, s6, s6-rc, OpenRC, libvirt test driver) |
 | UI / theme | Conduit-inspired workspace; Gruvbox and Gruvbox Material only | compiled and packaged |
@@ -172,7 +172,7 @@ dependencies, and driven by evidence.
   the environment.
 - **APK checks.** Every APK is verified by `scripts/android.py verify`:
   - manifest, including `dev.milesarch.ruserbox`, `extractNativeLibs="false"`,
-    and Vulkan 1.3 `uses-feature`;
+    and Vulkan 1.1+ `uses-feature` (`0x00401000`);
   - DEX classes (`dev.milesarch.ruserbox.*`) and `Java_dev_milesarch_ruserbox_*` JNI exports;
   - one arm64 library, stored uncompressed and 16 KiB page-aligned;
   - 16 KiB ELF `LOAD` alignment;
@@ -183,16 +183,13 @@ dependencies, and driven by evidence.
 
 - **V10 source.** `RUSerBox_V10.md` is unavailable; this file replaces it.
 - **Removed by instruction.** Proxmox VE, Redfish, procd, Windows
-  administration, legacy parser modules, and WebDAV sync were removed.
+  administration, legacy parser modules, secondary bundled terminal fonts
+  (retaining Hack Nerd Font Mono), and WebDAV sync were removed.
   - `SystemType` covers `Linux` and `Bsd`.
 - **Not implemented.**
   - Monitor alerts.
   - Color-glyph rendering.
   - Remote and dynamic port forwards: stored but shown as unsupported.
   - Vulkan pre-rotation.
-- **Duplicate font crates.** egui 0.36 (pinned by egui-ash-renderer 0.13)
-  pulls HarfRust 0.12 and skrifa 0.44 beside the font engine's HarfRust 0.16
-  and skrifa 0.50. Removing the duplicate needs an egui-ash-renderer release
-  for a newer egui.
 - **Device acceptance.** Not yet performed. See
   [TESTING.md](TESTING.md#device-acceptance-procedure).

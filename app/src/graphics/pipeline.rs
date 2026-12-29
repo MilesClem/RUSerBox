@@ -23,6 +23,7 @@ pub(super) fn paint(
     dev: &ash::Device,
     layout: vk::PipelineLayout,
     format: vk::Format,
+    render_pass: vk::RenderPass,
     vertex: &[u8],
     fragment: &[u8],
 ) -> Result<vk::Pipeline> {
@@ -56,7 +57,7 @@ pub(super) fn paint(
     let formats = [format];
     let mut rendering =
         vk::PipelineRenderingCreateInfo::default().color_attachment_formats(&formats);
-    let info = vk::GraphicsPipelineCreateInfo::default()
+    let mut info = vk::GraphicsPipelineCreateInfo::default()
         .stages(&stages)
         .vertex_input_state(&input)
         .input_assembly_state(&assembly)
@@ -65,8 +66,12 @@ pub(super) fn paint(
         .multisample_state(&multisampling)
         .color_blend_state(&blend)
         .dynamic_state(&dynamic)
-        .layout(layout)
-        .push_next(&mut rendering);
+        .layout(layout);
+    if render_pass != vk::RenderPass::null() {
+        info = info.render_pass(render_pass).subpass(0);
+    } else {
+        info = info.push_next(&mut rendering);
+    }
     one_pipeline(dev, unsafe {
         dev.create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
     })

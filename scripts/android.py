@@ -477,8 +477,8 @@ def verify_apk(
             f"Missing android.permission.{permission}",
         )
     require(
-        re.search(r"^\s*uses-feature: name='android\.hardware\.vulkan\.version' version='4206592'$", badging, re.M),
-        "Missing required Vulkan 1.3 hardware feature",
+        re.search(r"^\s*uses-feature: name='android\.hardware\.vulkan\.version' version='4198400'$", badging, re.M),
+        "Missing required Vulkan 1.1+ hardware feature (0x00401000)",
     )
 
     manifest = capture(aapt2, "dump", "xmltree", "--file", "AndroidManifest.xml", apk, env=env)
@@ -668,9 +668,164 @@ def ensure_debug_keystore() -> tuple[str, str, str, str]:
     return str(debug_ks), "android", "androiddebugkey", "android"
 
 
+def host_target_triple() -> str:
+    out = capture("rustc", "-vV")
+    match = re.search(r"^host:\s+(\S+)$", out, re.M)
+    require(match, "Could not determine rustc host target triple")
+    return match.group(1)
+
+
+def find_llvm_profdata(ndk: Path | None = None) -> Path:
+    explicit = os.environ.get("RUSERBOX_LLVM_PROFDATA")
+    if explicit:
+        path = Path(explicit).resolve()
+        require(path.is_file(), f"RUSERBOX_LLVM_PROFDATA does not exist: {path}")
+        return path
+
+    sysroot = Path(capture("rustc", "--print", "sysroot").strip())
+    for candidate in sorted(sysroot.glob("lib/rustlib/*/bin/llvm-profdata")):
+        if candidate.is_file():
+            return candidate
+
+    which = shutil.which("llvm-profdata")
+    if which:
+        return Path(which).resolve()
+
+    if ndk and ndk.is_dir():
+        for candidate in sorted(ndk.glob("toolchains/llvm/prebuilt/*/bin/llvm-profdata")):
+            if candidate.is_file():
+                return candidate
+
+    raise SystemExit(
+        "ERROR: llvm-profdata not found. Install rustup's llvm-tools component "
+        "(`rustup component add llvm-tools`) or set RUSERBOX_LLVM_PROFDATA."
+    )
+
+
+def target_rustflags_var(triple: str) -> str:
+    return f"CARGO_TARGET_{triple.upper().replace('-', '_')}_RUSTFLAGS"
+
+
+def append_target_rustflags(env: dict[str, str], triple: str, extra: list[str]) -> None:
+    var = target_rustflags_var(triple)
+    existing = env.get(var, "").strip()
+    joined = " ".join(extra)
+    env[var] = f"{existing} {joined}".strip() if existing else joined
+
+
+def merge_pgo_profiles(inputs: list[Path], output: Path, *, ndk: Path | None = None) -> Path:
+    profdata_tool = find_llvm_profdata(ndk)
+    raw_files: list[Path] = []
+    for item in inputs:
+        if item.is_dir():
+            raw_files.extend(sorted(item.rglob("*.profraw")))
+        elif item.is_file():
+            raw_files.append(item)
+    require(raw_files, f"No .profraw files found in {[str(p) for p in inputs]}")
+    output = output.resolve()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    run(profdata_tool, "merge", "-o", output, *raw_files)
+    return output
+
+
+def train_pgo_profile(
+    output: Path,
+    *,
+    offline: bool = False,
+    ndk: Path | None = None,
+) -> Path:
+    """Collect a deterministic host PGO profile across portable workspace crates & Monitor."""
+    host = host_target_triple()
+    profdata_tool = find_llvm_profdata(ndk)
+    output = output.resolve()
+    output.parent.mkdir(parents=True, exist_ok=True)
+
+    env = os.environ.copy()
+    if offline:
+        env["CARGO_NET_OFFLINE"] = "true"
+
+    with tempfile.TemporaryDirectory(prefix="ruserbox-pgo-") as raw_tmp:
+        raw_dir = Path(raw_tmp)
+        train_env = env.copy()
+        append_target_rustflags(train_env, host, [f"-Cprofile-generate={raw_dir}"])
+        train_env["LLVM_PROFILE_FILE"] = str(raw_dir / "ruserbox-%p-%m.profraw")
+        # Exercise hot portable paths: VT parser/reflow/SIMD search, HarfRust/Fontations/MSDF,
+        # remote parsers/fd/eza/dust/ripgrep helpers, protocol, redb/rkyv/AEAD/backup, SSH, Monitor.
+        run(
+            "cargo", "test", "--locked", "--release",
+            "--target", host,
+            "-p", "ruserbox-terminal",
+            "-p", "ruserbox-fonts",
+            "-p", "ruserbox-remote",
+            "-p", "ruserbox-protocol",
+            "-p", "ruserbox-storage",
+            "-p", "ruserbox-ssh",
+            "-p", "ruserbox-monitor",
+            "--lib",
+            env=train_env,
+        )
+        run(
+            "cargo", "run", "--locked", "--release",
+            "--target", host,
+            "-p", "ruserbox-storage",
+            "--example", "storage_bench",
+            env=train_env,
+        )
+        raw_files = sorted(raw_dir.glob("*.profraw"))
+        require(raw_files, "PGO training produced no .profraw files")
+        run(profdata_tool, "merge", "-o", output, *raw_files)
+
+    digest = sha256_file(output)
+    print(f"PGO profile ready: {output} ({output.stat().st_size} bytes, sha256={digest[:16]}…)")
+    return output
+
+
+def cmd_pgo_train(args: argparse.Namespace) -> None:
+    meta = json.loads(capture("cargo", "metadata", "--locked", "--format-version", "1", "--no-deps"))
+    out = args.out or (Path(meta["target_directory"]) / "pgo" / "ruserbox.profdata")
+    train_pgo_profile(out, offline=args.offline)
+
+
+def cmd_pgo_merge(args: argparse.Namespace) -> None:
+    out = merge_pgo_profiles(args.inputs, args.out)
+    digest = sha256_file(out)
+    print(f"Merged PGO profile: {out} ({out.stat().st_size} bytes, sha256={digest[:16]}…)")
+
+
+def resolve_pgo_profile(
+    mode: str,
+    explicit_profile: Path | None,
+    *,
+    target_dir: Path,
+    retrain: bool,
+    offline: bool,
+    ndk: Path | None = None,
+) -> tuple[str, Path | None]:
+    if mode == "off":
+        return "off", None
+    if mode == "instrument":
+        return "instrument", None
+
+    env_profile = os.environ.get("RUSERBOX_PGO_PROFILE")
+    chosen = explicit_profile or (Path(env_profile) if env_profile else None)
+    if chosen is not None:
+        chosen = chosen.resolve()
+        require(chosen.is_file(), f"PGO profile not found: {chosen}")
+        return "use", chosen
+
+    default_profile = target_dir / "pgo" / "ruserbox.profdata"
+    if retrain or not default_profile.is_file():
+        train_pgo_profile(default_profile, offline=offline, ndk=ndk)
+    return "use", default_profile.resolve()
+
+
 def cmd_build(args: argparse.Namespace) -> None:
     pins = load_toolchain()
     release = args.profile == "release"
+    pgo_mode = args.pgo if args.pgo is not None else ("auto" if release else "off")
+    if not release and pgo_mode != "off":
+        raise SystemExit("ERROR: PGO requires --profile release")
+
     if release:
         cmd_audit(argparse.Namespace())
         keystore = os.environ.get("CARGO_APK_RELEASE_KEYSTORE")
@@ -682,9 +837,34 @@ def cmd_build(args: argparse.Namespace) -> None:
     else:
         keystore, keystore_pass, key_alias, key_pass = ensure_debug_keystore()
 
-    env, build_tools, _ = resolve_android_env(pins, offline=args.offline)
+    env, build_tools, ndk = resolve_android_env(pins, offline=args.offline)
     meta = json.loads(capture("cargo", "metadata", "--locked", "--format-version", "1", "--no-deps", env=env))
     target_dir = Path(meta["target_directory"])
+
+    pgo_state = "off"
+    pgo_profile: Path | None = None
+    if release:
+        pgo_state, pgo_profile = resolve_pgo_profile(
+            pgo_mode,
+            args.pgo_profile,
+            target_dir=target_dir,
+            retrain=args.pgo_retrain,
+            offline=args.offline,
+            ndk=ndk,
+        )
+        android_target = pins["rust_android_target"]
+        if pgo_state == "use" and pgo_profile is not None:
+            append_target_rustflags(
+                env,
+                android_target,
+                [f"-Cprofile-use={pgo_profile}", "-Cllvm-args=-pgo-warn-missing-function"],
+            )
+        elif pgo_state == "instrument":
+            append_target_rustflags(
+                env,
+                android_target,
+                [f"-Cprofile-generate={args.pgo_device_dir}"],
+            )
 
     build_args = ["cargo", "apk2", "build", "--lib"]
     if release:
@@ -706,7 +886,8 @@ def cmd_build(args: argparse.Namespace) -> None:
 
     out_dir = Path(args.out_dir).resolve() if args.out_dir else (ROOT / "dist")
     out_dir.mkdir(parents=True, exist_ok=True)
-    final_apk = out_dir / f"ruserbox-{pins['version_name']}-{args.profile}-{pins['android_abi']}.apk"
+    suffix = "-pgo-instrumented" if pgo_state == "instrument" else ""
+    final_apk = out_dir / f"ruserbox-{pins['version_name']}-{args.profile}{suffix}-{pins['android_abi']}.apk"
 
     repack_and_sign_apk(
         raw_apk,
@@ -728,12 +909,21 @@ def cmd_build(args: argparse.Namespace) -> None:
     sha_path = final_apk.with_name(final_apk.name + ".sha256")
     sha_path.write_text(f"{summary['sha256']}  {final_apk.name}\n", encoding="utf-8")
 
+    optimization: dict[str, object] = {
+        "lto": "fat" if release else "off",
+        "pgo": pgo_state,
+    }
+    if pgo_profile is not None:
+        optimization["pgo_profile_sha256"] = sha256_file(pgo_profile)
+
     manifest_path = out_dir / f"release-manifest-{args.profile}.json"
     manifest = {
         **summary,
         "artifact": final_apk.name,
         "checksum_file": sha_path.name,
         "built_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "optimization": optimization,
+        "vulkan_min_version": "1.1",
         "toolchain": {
             "rust": pins["rust_channel"],
             "ndk": pins["ndk"],
@@ -743,6 +933,69 @@ def cmd_build(args: argparse.Namespace) -> None:
     }
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"Artifact: {final_apk}")
+    print(f"Checksum: {sha_path}")
+    print(f"Manifest: {manifest_path}")
+
+
+def cmd_build_monitor(args: argparse.Namespace) -> None:
+    pins = load_toolchain()
+    host = host_target_triple()
+    env = os.environ.copy()
+    if args.offline:
+        env["CARGO_NET_OFFLINE"] = "true"
+    meta = json.loads(capture("cargo", "metadata", "--locked", "--format-version", "1", "--no-deps", env=env))
+    target_dir = Path(meta["target_directory"])
+
+    pgo_state, pgo_profile = resolve_pgo_profile(
+        args.pgo,
+        args.pgo_profile,
+        target_dir=target_dir,
+        retrain=args.pgo_retrain,
+        offline=args.offline,
+    )
+    if pgo_state == "use" and pgo_profile is not None:
+        append_target_rustflags(
+            env,
+            host,
+            [f"-Cprofile-use={pgo_profile}", "-Cllvm-args=-pgo-warn-missing-function"],
+        )
+
+    run(
+        "cargo", "build", "--locked", "--release",
+        "--target", host,
+        "-p", "ruserbox-monitor",
+        env=env,
+    )
+    built = target_dir / host / "release" / "ruserbox-monitor"
+    require(built.is_file(), f"Missing built Monitor binary at {built}")
+
+    arch = host.split("-")[0]
+    out_dir = Path(args.out_dir).resolve() if args.out_dir else (ROOT / "dist")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_bin = out_dir / f"ruserbox-monitor-{pins['cargo_version']}-linux-{arch}"
+    shutil.copy2(built, out_bin)
+    out_bin.chmod(0o755)
+    digest = sha256_file(out_bin)
+    sha_path = out_bin.with_name(out_bin.name + ".sha256")
+    sha_path.write_text(f"{digest}  {out_bin.name}\n", encoding="utf-8")
+
+    optimization: dict[str, object] = {"lto": "fat", "pgo": pgo_state}
+    if pgo_profile is not None:
+        optimization["pgo_profile_sha256"] = sha256_file(pgo_profile)
+    manifest_path = out_dir / "monitor-manifest-release.json"
+    manifest = {
+        "artifact": out_bin.name,
+        "checksum_file": sha_path.name,
+        "version": pins["cargo_version"],
+        "target": host,
+        "sha256": digest,
+        "size_bytes": out_bin.stat().st_size,
+        "optimization": optimization,
+        "built_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "rust": pins["rust_channel"],
+    }
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"Monitor:  {out_bin} ({out_bin.stat().st_size} bytes, lto=fat, pgo={pgo_state})")
     print(f"Checksum: {sha_path}")
     print(f"Manifest: {manifest_path}")
 
@@ -767,12 +1020,34 @@ def main() -> None:
     p_check.add_argument("--offline", action="store_true", help="Set CARGO_NET_OFFLINE=true")
     p_check.set_defaults(func=cmd_check)
 
-    p_build = sub.add_parser("build", help="Build, 16 KiB align, sign, verify, and emit dist artifacts")
+    p_pgo_train = sub.add_parser("pgo-train", help="Generate merged LLVM PGO .profdata from host portable-core training workloads")
+    p_pgo_train.add_argument("--out", type=Path, default=None, help="Output .profdata path (default: target/pgo/ruserbox.profdata)")
+    p_pgo_train.add_argument("--offline", action="store_true", help="Set CARGO_NET_OFFLINE=true")
+    p_pgo_train.set_defaults(func=cmd_pgo_train)
+
+    p_pgo_merge = sub.add_parser("pgo-merge", help="Merge .profraw files (for example pulled from an Android device) into .profdata")
+    p_pgo_merge.add_argument("inputs", nargs="+", type=Path, help=".profraw files or directories containing them")
+    p_pgo_merge.add_argument("--out", type=Path, required=True, help="Output .profdata path")
+    p_pgo_merge.set_defaults(func=cmd_pgo_merge)
+
+    p_build = sub.add_parser("build", help="Build (Fat LTO + PGO for release), 16 KiB align, sign, verify, and emit dist artifacts")
     p_build.add_argument("--profile", choices=["debug", "release"], default="debug")
+    p_build.add_argument("--pgo", choices=["auto", "off", "instrument"], default=None, help="PGO mode (default: auto for release, off for debug)")
+    p_build.add_argument("--pgo-profile", type=Path, default=None, help="Path to an existing merged .profdata file (e.g. device-captured)")
+    p_build.add_argument("--pgo-retrain", action="store_true", help="Force regenerating the default host PGO profile")
+    p_build.add_argument("--pgo-device-dir", default="/data/local/tmp/ruserbox-pgo", help="On-device profile output directory when --pgo instrument is used")
     p_build.add_argument("--out-dir", type=Path, default=None, help="Output directory (default: dist/)")
     p_build.add_argument("--expected-cert-sha256", default=None, help="Expected signing certificate SHA-256")
     p_build.add_argument("--offline", action="store_true", help="Set CARGO_NET_OFFLINE=true")
     p_build.set_defaults(func=cmd_build)
+
+    p_mon = sub.add_parser("build-monitor", help="Build stripped Linux ruserbox-monitor with Fat LTO + PGO")
+    p_mon.add_argument("--pgo", choices=["auto", "off"], default="auto", help="PGO mode (default: auto)")
+    p_mon.add_argument("--pgo-profile", type=Path, default=None, help="Path to an existing merged .profdata file")
+    p_mon.add_argument("--pgo-retrain", action="store_true", help="Force regenerating the default host PGO profile")
+    p_mon.add_argument("--out-dir", type=Path, default=None, help="Output directory (default: dist/)")
+    p_mon.add_argument("--offline", action="store_true", help="Set CARGO_NET_OFFLINE=true")
+    p_mon.set_defaults(func=cmd_build_monitor)
 
     p_verify = sub.add_parser("verify", help="Verify an existing signed APK against packaging contracts")
     p_verify.add_argument("apk", type=Path)

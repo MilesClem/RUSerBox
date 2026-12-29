@@ -7,7 +7,7 @@ portable Rust cores, and independent Linux Monitor (`ruserbox-monitor`).
 | Source | Responsibility |
 | --- | --- |
 | `app/src/platform` and `app/java/dev/milesarch/ruserbox` | NativeActivity lifecycle, JNI bridges, system fonts, Keystore, and SAF |
-| `app/src/graphics` and `app/shaders` | Shared Vulkan 1.3 context, swapchain, synchronization, GPU MSDF, and native `egui` dynamic-rendering overlay |
+| `app/src/graphics` and `app/shaders` | Shared Vulkan 1.1–1.3 context (Dynamic Rendering / `VkRenderPass`), swapchain, synchronization, GPU MSDF, and native `egui` overlay |
 | `app/src/ui` | `egui` application layout, machine form/list, remote file browser/filter, appearance controls, and touch handling |
 | `app/src/services` | Saved machine connection resolution, verified SSH operations, SFTP, bounded terminal tabs, Zellij, and remote admin |
 | `app/fonts`, `app/res`, `app/assets`, `app/toolchain.toml` | Bundled Hack Nerd Font Mono typeface, Android launcher resources, packaged notices, and pinned SDK/NDK versions |

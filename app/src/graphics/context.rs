@@ -12,33 +12,69 @@ fn has_extension(list: &[vk::ExtensionProperties], name: &CStr) -> bool {
     list.iter().any(|p| p.extension_name_as_c_str() == Ok(name))
 }
 
+/// How the swapchain color pass is begun and pipelines are created.
+pub enum RenderMode {
+    /// Vulkan 1.3 core `vkCmdBeginRendering` / `vkCmdEndRendering`.
+    DynamicCore,
+    /// Vulkan 1.1/1.2 with `VK_KHR_dynamic_rendering`.
+    DynamicKhr(khr::dynamic_rendering::Device),
+    /// Portable Vulkan 1.1 `VkRenderPass` + per-image `VkFramebuffer`.
+    RenderPass,
+}
+
+impl RenderMode {
+    pub fn uses_render_pass(&self) -> bool {
+        matches!(self, Self::RenderPass)
+    }
+
+    #[cfg(test)]
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::DynamicCore => "dynamic-rendering (1.3 core)",
+            Self::DynamicKhr(_) => "dynamic-rendering (VK_KHR_dynamic_rendering)",
+            Self::RenderPass => "render-pass (Vulkan 1.1 compatible)",
+        }
+    }
+}
+
 pub struct InstanceOwner {
     pub entry: Entry,
     pub instance: Instance,
+    pub api_version: u32,
+    allow_dynamic_rendering: bool,
     present_extensions: Vec<&'static CStr>,
 }
 
 impl InstanceOwner {
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn new(platform: &CStr) -> Result<Arc<Self>> {
-        Self::with_present_fences(platform, true)
+        Self::with_options(platform, vk::API_VERSION_1_3, true, true)
     }
 
-    /// `present_fences: false` leaves the swapchain-maintenance extensions
-    /// disabled even where available, which tests the fallback that Android
-    /// 13 drivers without `VK_EXT_swapchain_maintenance1` take.
-    pub fn with_present_fences(platform: &CStr, present_fences: bool) -> Result<Arc<Self>> {
+    /// Configures optional capabilities for compatibility testing:
+    /// - `max_api_version` caps the Vulkan API version negotiated with the loader
+    ///   (for example `vk::API_VERSION_1_1` to exercise the Vulkan 1.1 path).
+    /// - `present_fences: false` leaves the swapchain-maintenance extensions
+    ///   disabled even where available, testing drivers without `VK_EXT_swapchain_maintenance1`.
+    /// - `allow_dynamic_rendering: false` forces the portable Vulkan 1.1 `VkRenderPass` path.
+    pub fn with_options(
+        platform: &CStr,
+        max_api_version: u32,
+        present_fences: bool,
+        allow_dynamic_rendering: bool,
+    ) -> Result<Arc<Self>> {
         let entry = unsafe { Entry::load()? };
         let version =
             unsafe { entry.try_enumerate_instance_version()? }.unwrap_or(vk::API_VERSION_1_0);
-        if version < vk::API_VERSION_1_3 {
+        if version < vk::API_VERSION_1_1 {
             return Err(format!(
-                "the Vulkan loader reports instance version {}.{}; RUSerBox requires Vulkan 1.3",
+                "the Vulkan loader reports instance version {}.{}; RUSerBox requires Vulkan 1.1 or newer",
                 vk::api_version_major(version),
                 vk::api_version_minor(version)
             )
             .into());
         }
+        let api_version = version.min(max_api_version.max(vk::API_VERSION_1_1));
         let required = [khr::surface::NAME, platform];
         let available = unsafe { entry.enumerate_instance_extension_properties(None)? };
         for name in required {
@@ -69,7 +105,7 @@ impl InstanceOwner {
         }
         let app = vk::ApplicationInfo::default()
             .application_name(c"RUSerBox")
-            .api_version(vk::API_VERSION_1_3);
+            .api_version(api_version);
         let info = vk::InstanceCreateInfo::default()
             .application_info(&app)
             .enabled_extension_names(&names);
@@ -80,6 +116,8 @@ impl InstanceOwner {
         Ok(Arc::new(Self {
             entry,
             instance,
+            api_version,
+            allow_dynamic_rendering,
             present_extensions,
         }))
     }
@@ -99,6 +137,9 @@ pub struct Context {
     pub graphics: vk::Queue,
     pub present: vk::Queue,
     pub name: String,
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub api_version: u32,
+    pub render_mode: RenderMode,
     /// `VK_*_swapchain_maintenance1` is enabled: presentation signals a fence.
     /// Without it, a present semaphore is reused only after its image is
     /// reacquired, and a retired swapchain waits for the present queue.
@@ -134,22 +175,16 @@ impl Context {
             let label = props
                 .device_name_as_c_str()
                 .map_or_else(|_| "unnamed adapter".into(), |n| n.to_string_lossy());
-            if props.api_version < vk::API_VERSION_1_3 {
+            if props.api_version < vk::API_VERSION_1_1 {
                 rejected.push(format!(
-                    "{label}: device Vulkan {}.{} < 1.3",
+                    "{label}: device Vulkan {}.{} < 1.1",
                     vk::api_version_major(props.api_version),
                     vk::api_version_minor(props.api_version)
                 ));
                 continue;
             }
-            let mut dynamic = vk::PhysicalDeviceDynamicRenderingFeatures::default();
-            let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut dynamic);
-            unsafe { instance.get_physical_device_features2(physical, &mut features) };
+            let api_version = props.api_version.min(surface.owner.api_version);
             let exts = unsafe { instance.enumerate_device_extension_properties(physical)? };
-            if dynamic.dynamic_rendering == vk::FALSE {
-                rejected.push(format!("{label}: dynamicRendering unsupported"));
-                continue;
-            }
             if !has_extension(&exts, khr::swapchain::NAME) {
                 rejected.push(format!("{label}: VK_KHR_swapchain missing"));
                 continue;
@@ -197,6 +232,44 @@ impl Context {
                 ));
                 continue;
             }
+
+            // Select rendering backend:
+            // 1. Vulkan 1.3 core dynamicRendering when negotiated >= 1.3 and supported.
+            // 2. VK_KHR_dynamic_rendering on Vulkan 1.1/1.2 when advertised with dependencies.
+            // 3. Portable Vulkan 1.1 VkRenderPass + VkFramebuffer fallback otherwise.
+            #[derive(Clone, Copy)]
+            enum SelectedRender {
+                DynamicCore,
+                DynamicKhr { needs_11_deps: bool },
+                RenderPass,
+            }
+            let mut selected_render = SelectedRender::RenderPass;
+            if surface.owner.allow_dynamic_rendering {
+                if api_version >= vk::API_VERSION_1_3 {
+                    let mut dynamic = vk::PhysicalDeviceDynamicRenderingFeatures::default();
+                    let mut features =
+                        vk::PhysicalDeviceFeatures2::default().push_next(&mut dynamic);
+                    unsafe { instance.get_physical_device_features2(physical, &mut features) };
+                    if dynamic.dynamic_rendering == vk::TRUE {
+                        selected_render = SelectedRender::DynamicCore;
+                    }
+                } else if has_extension(&exts, khr::dynamic_rendering::NAME) {
+                    let needs_11_deps = api_version < vk::API_VERSION_1_2;
+                    let deps_ok = !needs_11_deps
+                        || (has_extension(&exts, khr::create_renderpass2::NAME)
+                            && has_extension(&exts, khr::depth_stencil_resolve::NAME));
+                    if deps_ok {
+                        let mut dynamic = vk::PhysicalDeviceDynamicRenderingFeatures::default();
+                        let mut features =
+                            vk::PhysicalDeviceFeatures2::default().push_next(&mut dynamic);
+                        unsafe { instance.get_physical_device_features2(physical, &mut features) };
+                        if dynamic.dynamic_rendering == vk::TRUE {
+                            selected_render = SelectedRender::DynamicKhr { needs_11_deps };
+                        }
+                    }
+                }
+            }
+
             let name = props.device_name_as_c_str()?.to_string_lossy().into_owned();
             let present_extension = surface
                 .owner
@@ -224,9 +297,21 @@ impl Context {
             let mut names = vec![khr::swapchain::NAME.as_ptr()];
             let mut dynamic =
                 vk::PhysicalDeviceDynamicRenderingFeatures::default().dynamic_rendering(true);
-            let mut info = vk::DeviceCreateInfo::default()
-                .queue_create_infos(&queues)
-                .push_next(&mut dynamic);
+            let mut info = vk::DeviceCreateInfo::default().queue_create_infos(&queues);
+            match selected_render {
+                SelectedRender::DynamicCore => {
+                    info = info.push_next(&mut dynamic);
+                }
+                SelectedRender::DynamicKhr { needs_11_deps } => {
+                    if needs_11_deps {
+                        names.push(khr::create_renderpass2::NAME.as_ptr());
+                        names.push(khr::depth_stencil_resolve::NAME.as_ptr());
+                    }
+                    names.push(khr::dynamic_rendering::NAME.as_ptr());
+                    info = info.push_next(&mut dynamic);
+                }
+                SelectedRender::RenderPass => {}
+            }
             if let (true, Some(extension)) = (present_fences, present_extension) {
                 names.push(extension.as_ptr());
                 info = info.push_next(&mut maintenance);
@@ -235,6 +320,13 @@ impl Context {
             let device = unsafe { instance.create_device(physical, &info, None)? };
             let graphics = unsafe { device.get_device_queue(g, 0) };
             let present = unsafe { device.get_device_queue(p, 0) };
+            let render_mode = match selected_render {
+                SelectedRender::DynamicCore => RenderMode::DynamicCore,
+                SelectedRender::DynamicKhr { .. } => {
+                    RenderMode::DynamicKhr(khr::dynamic_rendering::Device::new(instance, &device))
+                }
+                SelectedRender::RenderPass => RenderMode::RenderPass,
+            };
             let context = Self {
                 instance: surface.owner.clone(),
                 physical,
@@ -243,6 +335,8 @@ impl Context {
                 graphics,
                 present,
                 name,
+                api_version,
+                render_mode,
                 present_fences,
                 #[cfg(any(
                     target_os = "android",
@@ -277,7 +371,7 @@ impl Context {
             rejected.push("no Vulkan physical device".into());
         }
         Err(format!(
-            "this device cannot run RUSerBox's Vulkan 1.3 renderer ({})",
+            "this device cannot run RUSerBox's Vulkan renderer ({})",
             rejected.join("; ")
         )
         .into())
