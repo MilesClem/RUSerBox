@@ -121,7 +121,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${GITHUB_REF_NAME}"
+          extra=()
+          if [[ "$tag" == *-* ]]; then
+            extra+=(--prerelease)
+          fi
           gh release create "$tag" release-assets/* \
             --title "RUSerBox ${tag}" \
             --generate-notes \
-            --verify-tag
+            --verify-tag \
+            "${extra[@]}"

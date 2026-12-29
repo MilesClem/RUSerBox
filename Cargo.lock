@@ -2075,7 +2075,7 @@ dependencies = [
 
 [[package]]
 name = "ruserbox"
-version = "0.1.0"
+version = "0.1.1-alpha"
 dependencies = [
  "android-activity",
  "ash",
