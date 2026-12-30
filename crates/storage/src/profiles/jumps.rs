@@ -1,4 +1,4 @@
-use redb::{ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition, WriteTransaction};
+use redb::{ReadTransaction, ReadableTable, TableDefinition, WriteTransaction};
 use rkyv::{
     rancor::Error as ArchiveError,
     with::{AsVec, With},
@@ -38,8 +38,7 @@ pub struct HostJump {
 impl ClientStore {
     /// Profiles without archived jump links return an empty list.
     pub fn host_jumps(&self, owner_id: &str) -> Result<Vec<HostJump>, Error> {
-        let read = self.db.begin_read().map_err(db_error)?;
-        self.host_jumps_at(&read, owner_id)
+        self.with_read(|read| self.host_jumps_at(read, owner_id))
     }
 
     pub(super) fn host_jumps_at(
@@ -70,9 +69,10 @@ impl ClientStore {
     /// Import one profile's ordered jump relationships in one transaction.
     /// As with the source export, the links retain the parent's existing revision and timestamp.
     pub fn import_host_jumps(&self, owner_id: &str, jumps: &[HostJump]) -> Result<(), Error> {
-        let write = self.db.begin_write().map_err(db_error)?;
-        self.write_host_jumps_at(&write, owner_id, jumps)?;
-        write.commit().map_err(db_error)
+        self.with_write(|write| {
+            self.write_host_jumps_at(&write, owner_id, jumps)?;
+            write.commit().map_err(db_error)
+        })
     }
 
     pub(crate) fn write_host_jumps_at(

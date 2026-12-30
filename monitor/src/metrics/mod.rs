@@ -1,4 +1,4 @@
-//! Persistent per-device metrics and bounded history aggregation.
+//! Persistent per-device metrics and bounded history aggregation (VPS-focused).
 
 mod archive;
 mod history;
@@ -8,7 +8,7 @@ mod stretches;
 
 pub use history::{HistoryBucket, HistoryQuery, MAX_HISTORY_BUCKETS};
 pub use samples::{Aggregate, HistoryPoint};
-pub use store::{Error, MAX_WRITE_BATCH, MetricsStore};
+pub use store::{Error, MAX_STRETCH_DURATION_MS, MAX_WRITE_BATCH, MetricsStore};
 pub use stretches::{INTERFACE_FLOOR_BPS, StretchTracker};
 
 /// A device reading kept from `start_ms` to `end_ms`, both Unix milliseconds.
@@ -31,15 +31,6 @@ pub enum Reading {
         rx_bytes_per_sec: f64,
         tx_bytes_per_sec: f64,
     },
-    Gpu {
-        name: String,
-        usage_percent: Option<f64>,
-        memory_used_mib: Option<u64>,
-        memory_total_mib: Option<u64>,
-    },
-    Temperature {
-        celsius: f64,
-    },
 }
 
 impl Reading {
@@ -47,8 +38,6 @@ impl Reading {
         match self {
             Self::Mount { .. } => 1,
             Self::Interface { .. } => 2,
-            Self::Gpu { .. } => 3,
-            Self::Temperature { .. } => 4,
         }
     }
 }

@@ -8,13 +8,20 @@ use std::{
     net::IpAddr,
     num::NonZeroU32,
     os::unix::fs::PermissionsExt,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
-    sync::Mutex,
-    time::Instant,
+    sync::{
+        Mutex, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 use chrono::Utc;
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{
+    Builder, CompactionMode, Database, ReadableDatabase, ReadableTable, TableDefinition,
+    WriteTransaction,
+};
 use ring::{digest, pbkdf2};
 use rkyv::rancor::Error as ArchiveError;
 use ruserbox_protocol::{LoginResponse as Login, WatchTokenResponse as Watch};
@@ -34,6 +41,9 @@ const MAX_SESSIONS: usize = 128;
 const MAX_WATCH_TOKENS: usize = 64;
 const MAX_DEVICES: usize = 64;
 const MAX_AUDIT: usize = 256;
+const CACHE_SIZE_BYTES: usize = 1024 * 1024;
+const REPAIR_TIMEOUT: Duration = Duration::from_secs(15);
+const COMPACT_WRITE_THRESHOLD: u64 = 64;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
@@ -155,11 +165,36 @@ pub(crate) enum Access {
     Watch,
 }
 
+fn contain<T>(op: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    catch_unwind(AssertUnwindSafe(op)).unwrap_or(Err(Error::Archive))
+}
+
+fn control_builder(check_integrity: bool) -> Builder {
+    let deadline = Instant::now() + REPAIR_TIMEOUT;
+    let mut builder = Builder::new();
+    builder.set_cache_size(CACHE_SIZE_BYTES);
+    builder.set_check_integrity_on_open(check_integrity);
+    builder.set_repair_callback(move |session| {
+        if Instant::now() >= deadline {
+            session.abort();
+        }
+    });
+    builder
+}
+
+fn begin_durable_write(db: &Database) -> Result<WriteTransaction, Error> {
+    let mut tx = db.begin_write().map_err(database_error)?;
+    tx.set_two_phase_commit(true);
+    tx.set_quick_repair(true);
+    Ok(tx)
+}
+
 pub(crate) struct Control {
-    db: Database,
+    db: RwLock<Database>,
     sealer: Sealer,
     throttle: Mutex<Throttle>,
     authorization_changes: watch::Sender<u64>,
+    writes_since_compact: AtomicU64,
 }
 
 impl Control {
@@ -191,20 +226,25 @@ impl Control {
             master: key_file(dir, true)?,
         };
         let staging = tempfile::NamedTempFile::new_in(dir)?;
-        let db = Database::create(staging.path()).map_err(database_error)?;
-        let tx = db.begin_write().map_err(database_error)?;
-        {
-            let mut table = tx.open_table(CONTROL).map_err(database_error)?;
-            let bytes = encode(&sealer, &state)?;
-            table
-                .insert("database_id", sealer.database.as_slice())
+        contain(|| {
+            let db = control_builder(false)
+                .create(staging.path())
                 .map_err(database_error)?;
-            table
-                .insert("account", bytes.as_slice())
-                .map_err(database_error)?;
-        }
-        tx.commit().map_err(database_error)?;
-        drop(db);
+            let tx = begin_durable_write(&db)?;
+            {
+                let mut table = tx.open_table(CONTROL).map_err(database_error)?;
+                let bytes = encode(&sealer, &state)?;
+                table
+                    .insert("database_id", sealer.database.as_slice())
+                    .map_err(database_error)?;
+                table
+                    .insert("account", bytes.as_slice())
+                    .map_err(database_error)?;
+            }
+            tx.commit().map_err(database_error)?;
+            drop(db);
+            Ok(())
+        })?;
         staging.as_file().sync_all()?;
         staging
             .persist_noclobber(path)
@@ -225,8 +265,8 @@ impl Control {
             return Err(Error::Permissions);
         }
         let master = key_file(dir, false)?;
-        let db = Database::open(path).map_err(database_error)?;
-        let database = {
+        let db = contain(|| control_builder(true).open(&path).map_err(database_error))?;
+        let database = contain(|| {
             let tx = db.begin_read().map_err(database_error)?;
             let table = tx.open_table(CONTROL).map_err(database_error)?;
             table
@@ -235,13 +275,14 @@ impl Control {
                 .ok_or(Error::Archive)?
                 .value()
                 .try_into()
-                .map_err(|_| Error::Archive)?
-        };
+                .map_err(|_| Error::Archive)
+        })?;
         let control = Self {
-            db,
+            db: RwLock::new(db),
             sealer: Sealer { database, master },
             throttle: Mutex::default(),
             authorization_changes: watch::channel(0).0,
+            writes_since_compact: AtomicU64::new(0),
         };
         control.read()?;
         Ok(control)
@@ -268,11 +309,14 @@ impl Control {
         let keys = [Key::Address(ip), known.map_or(Key::Unknown, Key::Device)];
         throttle.begin(&keys, Instant::now())?;
         if !state.password.accepts(password) {
-            throttle.failed(&keys, Instant::now());
-            self.update(|state| {
-                state.record_login(ip, now, LoginOutcome::WrongPassword);
-                Ok(())
-            })?;
+            let failed_at = Instant::now();
+            throttle.failed(&keys, failed_at);
+            if throttle.should_audit_failure(failed_at) {
+                self.update(|state| {
+                    state.record_login(ip, now, LoginOutcome::WrongPassword);
+                    Ok(())
+                })?;
+            }
             return Err(Error::Unauthorized);
         }
         let token = token("sbs_")?;
@@ -365,11 +409,14 @@ impl Control {
         let keys = [Key::Address(ip), Key::Reauth];
         throttle.begin(&keys, Instant::now())?;
         if !state.password.accepts(current) {
-            throttle.failed(&keys, Instant::now());
-            self.update(|state| {
-                state.record_login(ip, now, LoginOutcome::WrongPassword);
-                Ok(())
-            })?;
+            let failed_at = Instant::now();
+            throttle.failed(&keys, failed_at);
+            if throttle.should_audit_failure(failed_at) {
+                self.update(|state| {
+                    state.record_login(ip, now, LoginOutcome::WrongPassword);
+                    Ok(())
+                })?;
+            }
             return Err(Error::Reauth);
         }
         let password = PasswordV1::new(password)?;
@@ -420,28 +467,59 @@ impl Control {
     }
 
     fn read(&self) -> Result<AccountV1, Error> {
-        let tx = self.db.begin_read().map_err(database_error)?;
-        let table = tx.open_table(CONTROL).map_err(database_error)?;
-        self.decode(&table)
+        let guard = self.db.read().map_err(|_| Error::Worker)?;
+        contain(|| {
+            let tx = guard.begin_read().map_err(database_error)?;
+            let table = tx.open_table(CONTROL).map_err(database_error)?;
+            self.decode(&table)
+        })
     }
 
     fn update<T>(
         &self,
         write: impl FnOnce(&mut AccountV1) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let tx = self.db.begin_write().map_err(database_error)?;
         let value = {
-            let mut table = tx.open_table(CONTROL).map_err(database_error)?;
-            let mut state = self.decode(&table)?;
-            let value = write(&mut state)?;
-            let record = encode(&self.sealer, &state)?;
-            table
-                .insert("account", record.as_slice())
-                .map_err(database_error)?;
-            value
+            let guard = self.db.read().map_err(|_| Error::Worker)?;
+            contain(|| {
+                let tx = begin_durable_write(&guard)?;
+                let value = {
+                    let mut table = tx.open_table(CONTROL).map_err(database_error)?;
+                    let mut state = self.decode(&table)?;
+                    let value = write(&mut state)?;
+                    let record = encode(&self.sealer, &state)?;
+                    table
+                        .insert("account", record.as_slice())
+                        .map_err(database_error)?;
+                    value
+                };
+                tx.commit().map_err(database_error)?;
+                Ok(value)
+            })?
         };
-        tx.commit().map_err(database_error)?;
+        self.note_write();
         Ok(value)
+    }
+
+    fn compact(&self) -> Result<bool, Error> {
+        let Ok(mut guard) = self.db.try_write() else {
+            return Ok(false);
+        };
+        contain(|| {
+            guard
+                .compact(CompactionMode::Balanced)
+                .map_err(database_error)
+        })
+    }
+
+    fn note_write(&self) {
+        let writes = self
+            .writes_since_compact
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
+        if writes >= COMPACT_WRITE_THRESHOLD && self.compact().is_ok_and(|did| did) {
+            self.writes_since_compact.store(0, Ordering::Relaxed);
+        }
     }
 
     fn decode(

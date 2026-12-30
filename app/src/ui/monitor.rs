@@ -485,9 +485,6 @@ fn measurements(ui: &mut Ui, snapshot: &Snapshot) {
         bytes(live.network.rx_bytes),
         bytes(live.network.tx_bytes)
     ));
-    if let Some(temperature) = live.temperature {
-        ui.label(format!("Temperature {temperature:.1} °C"));
-    }
 
     ui.collapsing("Devices", |ui| {
         for (index, core) in live
@@ -534,51 +531,11 @@ fn measurements(ui: &mut Ui, snapshot: &Snapshot) {
                 sectors(disk.sectors_write),
             ));
         }
-        for temp in live.temps.iter().take(MAX_DISPLAYED_DEVICES) {
-            ui.label(format!(
-                "{} · {:.1} °C",
-                measurement_label(&temp.device),
-                temp.value
-            ));
-        }
-        for gpu in live.gpus.iter().flatten().take(MAX_DISPLAYED_DEVICES) {
-            let use_percent = gpu
-                .usage_percent
-                .map_or_else(|| "Unavailable".into(), |usage| format!("{usage:.1}%"));
-            let mut label = format!("{} · {use_percent}", measurement_label(&gpu.name));
-            if let (Some(used), Some(total), Some(unit)) =
-                (gpu.memory_used, gpu.memory_total, &gpu.memory_unit)
-                && used >= 0
-                && total > 0
-            {
-                label.push_str(&format!(
-                    " · VRAM {used} / {total} {}",
-                    measurement_label(unit)
-                ));
-            }
-            if let Some(temperature) = gpu.temperature {
-                label.push_str(&format!(" · {temperature} °C"));
-            }
-            ui.label(label);
-        }
-        for battery in live.batteries.iter().flatten().take(MAX_DISPLAYED_DEVICES) {
-            let charge = battery
-                .percent
-                .map_or_else(|| "Unavailable".into(), |value| format!("{value}%"));
-            ui.label(format!(
-                "{} · {}",
-                measurement_label(battery.name.as_deref().unwrap_or("Battery")),
-                charge
-            ));
-        }
         let truncated = [
             live.cpu_cores.len(),
             live.disk_details.len(),
             live.diskio.len(),
             live.ifaces.len(),
-            live.temps.len(),
-            live.gpus.as_ref().map_or(0, Vec::len),
-            live.batteries.as_ref().map_or(0, Vec::len),
         ]
         .into_iter()
         .any(|len| len > MAX_DISPLAYED_DEVICES);

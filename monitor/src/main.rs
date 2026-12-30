@@ -72,11 +72,19 @@ async fn main() -> anyhow::Result<()> {
     let history = service::History::open(&directory, retention_days)?;
     let listener = TcpListener::bind(listen).await?;
     eprintln!("Monitor listening on {}", listener.local_addr()?);
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     let mut terminate = signal(SignalKind::terminate())?;
+    let mut serve = std::pin::pin!(service::run(listener, control, history, tls, shutdown_rx));
     tokio::select! {
-        result = service::run(listener, control, history, tls) => result?,
-        result = tokio::signal::ctrl_c() => result?,
-        _ = terminate.recv() => {}
+        result = &mut serve => return result.map_err(Into::into),
+        result = tokio::signal::ctrl_c() => {
+            result?;
+            let _ = shutdown_tx.send(true);
+        }
+        _ = terminate.recv() => {
+            let _ = shutdown_tx.send(true);
+        }
     }
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), serve).await;
     Ok(())
 }

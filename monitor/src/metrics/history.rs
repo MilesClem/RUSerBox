@@ -102,7 +102,7 @@ impl<'a> HistoryBuilder<'a> {
                     entry.insert(ReadingMean::new(&stretch.reading))
                 }
             };
-            mean.add(&stretch.reading, weight, &mut self.remaining_bytes)?;
+            mean.add(&stretch.reading, weight)?;
         }
         Ok(())
     }
@@ -199,8 +199,6 @@ impl IntegerMean {
 enum ReadingMean {
     Mount(IntegerMean, IntegerMean),
     Interface(FloatMean, FloatMean),
-    Gpu(String, FloatMean, IntegerMean, Option<u64>),
-    Temperature(FloatMean),
 }
 
 impl ReadingMean {
@@ -210,17 +208,10 @@ impl ReadingMean {
             Reading::Interface { .. } => {
                 Self::Interface(FloatMean::default(), FloatMean::default())
             }
-            Reading::Gpu { .. } => Self::Gpu(
-                String::new(),
-                FloatMean::default(),
-                IntegerMean::default(),
-                None,
-            ),
-            Reading::Temperature { .. } => Self::Temperature(FloatMean::default()),
         }
     }
 
-    fn add(&mut self, reading: &Reading, weight: u64, budget: &mut usize) -> Result<(), Error> {
+    fn add(&mut self, reading: &Reading, weight: u64) -> Result<(), Error> {
         match (self, reading) {
             (
                 Self::Mount(used, total),
@@ -242,33 +233,6 @@ impl ReadingMean {
                 rx.add(*rx_bytes_per_sec, weight);
                 tx.add(*tx_bytes_per_sec, weight);
             }
-            (
-                Self::Gpu(latest_name, usage, used, total),
-                Reading::Gpu {
-                    name,
-                    usage_percent,
-                    memory_used_mib,
-                    memory_total_mib,
-                },
-            ) => {
-                let growth = name.len().saturating_sub(latest_name.capacity());
-                *budget = budget.checked_sub(growth).ok_or(Error::Capacity)?;
-                latest_name.clear();
-                latest_name.reserve_exact(name.len());
-                latest_name.push_str(name);
-                if let Some(value) = usage_percent {
-                    usage.add(*value, weight);
-                }
-                if let Some(value) = memory_used_mib {
-                    used.add(*value, weight)?;
-                }
-                if memory_total_mib.is_some() {
-                    *total = *memory_total_mib;
-                }
-            }
-            (Self::Temperature(mean), Reading::Temperature { celsius }) => {
-                mean.add(*celsius, weight)
-            }
             _ => unreachable!("the lookup key includes the reading kind"),
         }
         Ok(())
@@ -283,15 +247,6 @@ impl ReadingMean {
             Self::Interface(rx, tx) => Reading::Interface {
                 rx_bytes_per_sec: rx.finish().unwrap(),
                 tx_bytes_per_sec: tx.finish().unwrap(),
-            },
-            Self::Gpu(name, usage, used, total) => Reading::Gpu {
-                name,
-                usage_percent: usage.finish(),
-                memory_used_mib: used.finish(),
-                memory_total_mib: total,
-            },
-            Self::Temperature(mean) => Reading::Temperature {
-                celsius: mean.finish().unwrap(),
             },
         }
     }

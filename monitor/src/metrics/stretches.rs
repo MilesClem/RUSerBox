@@ -191,66 +191,6 @@ fn continue_reading(old: &Reading, new: &Reading, blend: Option<Weights>) -> Opt
                 tx_bytes_per_sec: blend.blend_float(*old_tx, *new_tx),
             })
         }
-        (
-            Reading::Gpu {
-                usage_percent: old_usage,
-                memory_used_mib: old_used,
-                memory_total_mib: old_total,
-                ..
-            },
-            Reading::Gpu {
-                name,
-                usage_percent: new_usage,
-                memory_used_mib: new_used,
-                memory_total_mib: new_total,
-            },
-        ) => {
-            if old_usage.is_some() != new_usage.is_some()
-                || old_used.is_some() != new_used.is_some()
-                || old_total.is_some() != new_total.is_some()
-            {
-                return None;
-            }
-            let memory_limit = old_total.or(*new_total).unwrap_or_default() / 20;
-            let within = old_usage
-                .zip(*new_usage)
-                .is_none_or(|(a, b)| (a - b).abs() <= 5.0)
-                && old_used
-                    .zip(*new_used)
-                    .is_none_or(|(a, b)| a.abs_diff(b) <= memory_limit)
-                && old_total
-                    .zip(*new_total)
-                    .is_none_or(|(a, b)| a.abs_diff(b) <= memory_limit);
-            if within {
-                return Some(Reading::Gpu {
-                    name: name.clone(),
-                    usage_percent: *old_usage,
-                    memory_used_mib: *old_used,
-                    memory_total_mib: *old_total,
-                });
-            }
-            let blend = blend?;
-            Some(Reading::Gpu {
-                name: name.clone(),
-                usage_percent: old_usage
-                    .zip(*new_usage)
-                    .map(|(a, b)| blend.blend_float(a, b)),
-                memory_used_mib: old_used
-                    .zip(*new_used)
-                    .map(|(a, b)| blend.blend_integer(a, b)),
-                memory_total_mib: old_total
-                    .zip(*new_total)
-                    .map(|(a, b)| blend.blend_integer(a, b)),
-            })
-        }
-        (Reading::Temperature { celsius: a }, Reading::Temperature { celsius: b }) => {
-            let celsius = if (a - b).abs() <= 1.0 {
-                *a
-            } else {
-                blend?.blend_float(*a, *b)
-            };
-            Some(Reading::Temperature { celsius })
-        }
         _ => None,
     }
 }
@@ -272,9 +212,15 @@ mod tests {
         (dir, store)
     }
 
-    fn observed(celsius: f64, rx_bytes_per_sec: f64) -> [(String, Reading); 2] {
+    fn observed(used_bytes: u64, rx_bytes_per_sec: f64) -> [(String, Reading); 2] {
         [
-            ("sensor".into(), Reading::Temperature { celsius }),
+            (
+                "/".into(),
+                Reading::Mount {
+                    used_bytes,
+                    total_bytes: 10_000,
+                },
+            ),
             (
                 "eth0".into(),
                 Reading::Interface {
@@ -291,46 +237,52 @@ mod tests {
         let mut tracker = StretchTracker::default();
         let sample = Aggregate::default();
         tracker
-            .record(&store, 1_000, sample, observed(40.0, 12_000.0))
+            .record(&store, 1_000, sample, observed(4_000, 12_000.0))
             .unwrap();
         tracker
-            .record(&store, 6_000, sample, observed(40.0, 12_000.0))
+            .record(&store, 6_000, sample, observed(4_000, 12_000.0))
             .unwrap();
         tracker
-            .record(&store, 16_000, sample, observed(46.0, 12_000.0))
+            .record(&store, 16_000, sample, observed(4_600, 12_000.0))
             .unwrap();
         tracker
-            .record(&store, 21_000, sample, observed(44.0, 0.0))
+            .record(&store, 21_000, sample, observed(4_400, 0.0))
             .unwrap();
         tracker.record(&store, 26_000, sample, []).unwrap();
         tracker
-            .record(&store, 31_000, sample, observed(44.0, 12_000.0))
+            .record(&store, 31_000, sample, observed(4_400, 12_000.0))
             .unwrap();
 
         let query =
             HistoryQuery::new(0, 40_000, 5_000, &[5_000, 15_000, 20_000, 25_000, 30_000]).unwrap();
         let buckets = store.history(query).unwrap();
-        let temperature = ("sensor".into(), Reading::Temperature { celsius: 44.0 });
-        let interface = &observed(0.0, 12_000.0)[1];
-        assert_eq!(
-            buckets[0].readings,
-            [interface.clone(), temperature.clone()]
+        let mount = (
+            "/".into(),
+            Reading::Mount {
+                used_bytes: 4_400,
+                total_bytes: 10_000,
+            },
         );
-        assert_eq!(buckets[2].readings, std::slice::from_ref(&temperature));
-        // The later active rate covers 26..31 seconds. The temperature did
-        // not exist between 21 and 31 seconds.
+        let interface = &observed(0, 12_000.0)[1];
+        assert_eq!(buckets[0].readings, [mount.clone(), interface.clone()]);
+        assert_eq!(buckets[2].readings, std::slice::from_ref(&mount));
+        // The later active rate covers 26..31 seconds. The mount observation
+        // was absent between 21 and 31 seconds.
         assert_eq!(buckets[3].readings, std::slice::from_ref(interface));
-        assert_eq!(buckets[4].readings, [interface.clone(), temperature]);
+        assert_eq!(buckets[4].readings, [mount, interface.clone()]);
     }
 
     #[test]
     fn duration_cap_and_failed_batch_leave_consistent_history() {
         let (_dir, store) = fixture(3);
-        let counter = Reading::Temperature { celsius: 40.0 };
+        let counter = Reading::Mount {
+            used_bytes: 4_000,
+            total_bytes: 10_000,
+        };
         let old = Stretch {
             start_ms: 0,
             end_ms: 3_598_000,
-            device: "sensor".into(),
+            device: "/".into(),
             reading: counter.clone(),
         };
         store.store_batch(std::slice::from_ref(&old)).unwrap();
@@ -340,7 +292,7 @@ mod tests {
         };
         let sample = Aggregate::default();
         tracker
-            .record(&store, 3_603_000, sample, [("sensor".into(), counter)])
+            .record(&store, 3_603_000, sample, [("/".into(), counter)])
             .unwrap();
         assert_eq!(tracker.active.values().next().unwrap().start_ms, 3_603_000);
         let gap = HistoryQuery::new(3_601_000, 3_602_000, 1_000, &[3_601_000]).unwrap();
@@ -350,8 +302,20 @@ mod tests {
             3_608_000,
             sample,
             [
-                ("second".into(), Reading::Temperature { celsius: 24.0 }),
-                ("third".into(), Reading::Temperature { celsius: 23.0 }),
+                (
+                    "/data".into(),
+                    Reading::Mount {
+                        used_bytes: 2_400,
+                        total_bytes: 10_000,
+                    },
+                ),
+                (
+                    "/var".into(),
+                    Reading::Mount {
+                        used_bytes: 2_300,
+                        total_bytes: 10_000,
+                    },
+                ),
             ],
         );
         assert!(matches!(error, Err(Error::Capacity)));

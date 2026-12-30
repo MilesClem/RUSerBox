@@ -41,10 +41,11 @@ fn baseline_metrics_database_answers_history_queries() {
             .iter()
             .any(|(device, reading)| device == "/" && matches!(reading, Reading::Mount { .. }))
     );
+    // Legacy GPU and thermal stretches in the v2 fixture are pruned during v2 -> v3 migration.
     assert!(
-        first
+        !first
             .iter()
-            .any(|(device, reading)| device == "card0" && matches!(reading, Reading::Gpu { .. }))
+            .any(|(device, _)| device == "card0" || device == "cpu_thermal")
     );
     // eth0 changed rate at 30 minutes: the last bucket only sees the second stretch.
     let last = &history[12].detail;

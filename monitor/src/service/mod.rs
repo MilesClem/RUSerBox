@@ -28,6 +28,7 @@ pub(crate) async fn run(
     control: Control,
     history: History,
     tls: Option<TlsAcceptor>,
+    mut shutdown: watch::Receiver<bool>,
 ) -> io::Result<()> {
     if tls.is_none() && !listener.local_addr()?.ip().is_loopback() {
         return Err(io::Error::new(
@@ -38,7 +39,13 @@ pub(crate) async fn run(
     let history = Arc::new(history);
     let velocity = Arc::new(velocity::Velocity::default());
     let (snapshots, snapshot) = watch::channel(None);
-    let sampler = tokio::spawn(collector::run(snapshots, history.clone(), velocity.clone()));
+    let (stop_sampler, sampler_shutdown) = watch::channel(false);
+    let sampler = tokio::spawn(collector::run(
+        snapshots,
+        history.clone(),
+        velocity.clone(),
+        sampler_shutdown,
+    ));
     let terminal = terminal::Terminal::load().await;
     let state = api::State::new(
         control,
@@ -50,9 +57,16 @@ pub(crate) async fn run(
     );
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let result = loop {
-        let (socket, peer) = match listener.accept().await {
-            Ok(connection) => connection,
-            Err(error) => break Err(error),
+        if *shutdown.borrow() {
+            break Ok(());
+        }
+        let (socket, peer) = tokio::select! {
+            biased;
+            _ = shutdown.changed() => break Ok(()),
+            accepted = listener.accept() => match accepted {
+                Ok(connection) => connection,
+                Err(error) => break Err(error),
+            },
         };
         let Ok(slot) = slots.clone().try_acquire_owned() else {
             continue;
@@ -72,7 +86,8 @@ pub(crate) async fn run(
             }
         });
     };
-    sampler.abort();
+    let _ = stop_sampler.send(true);
+    let _ = time::timeout(Duration::from_secs(3), sampler).await;
     result
 }
 

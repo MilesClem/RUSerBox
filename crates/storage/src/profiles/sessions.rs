@@ -5,7 +5,7 @@
 //! offer reattachment through a new authenticated SSH connection. It never
 //! records commands or terminal output.
 
-use redb::{ReadableDatabase, ReadableTable, TableDefinition, TableError, WriteTransaction};
+use redb::{ReadableTable, TableDefinition, TableError, WriteTransaction};
 use rkyv::rancor::Error as ArchiveError;
 
 use super::HOSTS;
@@ -62,87 +62,90 @@ impl ClientStore {
         {
             return Err(Error::Bounds);
         }
-        let write = self.db.begin_write().map_err(db_error)?;
-        if write
-            .open_table(HOSTS)
-            .map_err(db_error)?
-            .get(session.host_id.as_str())
-            .map_err(db_error)?
-            .is_none()
-        {
-            return Err(Error::HostMissing);
-        }
-        let mut stored = session.clone();
-        {
-            let table = write.open_table(SESSIONS).map_err(db_error)?;
-            if let Some(previous) = table.get(key.as_slice()).map_err(db_error)? {
-                let previous = self.open_session(&key, previous.value())?;
-                stored.created_at = previous.created_at;
-                if stored.working_directory.is_none() {
-                    stored.working_directory = previous.working_directory;
-                }
-            } else {
-                let prefix = host_prefix(&session.host_id)?;
-                let count = table
-                    .range(prefix.as_slice()..)
-                    .map_err(db_error)?
-                    .take_while(|entry| {
-                        entry
-                            .as_ref()
-                            .is_ok_and(|(key, _)| key.value().starts_with(&prefix))
-                    })
-                    .count();
-                if count >= MAX_ZELLIJ_SESSIONS_PER_HOST {
-                    return Err(Error::SessionLimit);
+        self.with_write(|write| {
+            if write
+                .open_table(HOSTS)
+                .map_err(db_error)?
+                .get(session.host_id.as_str())
+                .map_err(db_error)?
+                .is_none()
+            {
+                return Err(Error::HostMissing);
+            }
+            let mut stored = session.clone();
+            {
+                let table = write.open_table(SESSIONS).map_err(db_error)?;
+                if let Some(previous) = table.get(key.as_slice()).map_err(db_error)? {
+                    let previous = self.open_session(&key, previous.value())?;
+                    stored.created_at = previous.created_at;
+                    if stored.working_directory.is_none() {
+                        stored.working_directory = previous.working_directory;
+                    }
+                } else {
+                    let prefix = host_prefix(&session.host_id)?;
+                    let count = table
+                        .range(prefix.as_slice()..)
+                        .map_err(db_error)?
+                        .take_while(|entry| {
+                            entry
+                                .as_ref()
+                                .is_ok_and(|(key, _)| key.value().starts_with(&prefix))
+                        })
+                        .count();
+                    if count >= MAX_ZELLIJ_SESSIONS_PER_HOST {
+                        return Err(Error::SessionLimit);
+                    }
                 }
             }
-        }
-        let archive = rkyv::to_bytes::<ArchiveError>(&stored).map_err(|_| Error::Archive)?;
-        let record = self.cipher.seal_archive(SESSION, &key, archive)?;
-        write
-            .open_table(SESSIONS)
-            .map_err(db_error)?
-            .insert(key.as_slice(), record.as_slice())
-            .map_err(db_error)?;
-        write.commit().map_err(db_error)
+            let archive = rkyv::to_bytes::<ArchiveError>(&stored).map_err(|_| Error::Archive)?;
+            let record = self.cipher.seal_archive(SESSION, &key, archive)?;
+            write
+                .open_table(SESSIONS)
+                .map_err(db_error)?
+                .insert(key.as_slice(), record.as_slice())
+                .map_err(db_error)?;
+            write.commit().map_err(db_error)
+        })
     }
 
     /// Associations for one host, most recently attached first.
     pub fn zellij_sessions(&self, host_id: &str) -> Result<Vec<ZellijSession>, Error> {
         let prefix = host_prefix(host_id)?;
-        let read = self.db.begin_read().map_err(db_error)?;
-        let table = match read.open_table(SESSIONS) {
-            Ok(table) => table,
-            Err(TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
-            Err(error) => return Err(db_error(error)),
-        };
-        let mut sessions = Vec::new();
-        for entry in table.range(prefix.as_slice()..).map_err(db_error)? {
-            let (key, value) = entry.map_err(db_error)?;
-            if !key.value().starts_with(&prefix) {
-                break;
+        self.with_read(|read| {
+            let table = match read.open_table(SESSIONS) {
+                Ok(table) => table,
+                Err(TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+                Err(error) => return Err(db_error(error)),
+            };
+            let mut sessions = Vec::new();
+            for entry in table.range(prefix.as_slice()..).map_err(db_error)? {
+                let (key, value) = entry.map_err(db_error)?;
+                if !key.value().starts_with(&prefix) {
+                    break;
+                }
+                if sessions.len() == MAX_ZELLIJ_SESSIONS_PER_HOST {
+                    return Err(Error::Bounds);
+                }
+                sessions.push(self.open_session(key.value(), value.value())?);
             }
-            if sessions.len() == MAX_ZELLIJ_SESSIONS_PER_HOST {
-                return Err(Error::Bounds);
-            }
-            sessions.push(self.open_session(key.value(), value.value())?);
-        }
-        sessions.sort_by_key(|session| std::cmp::Reverse(session.last_attached_at));
-        Ok(sessions)
+            sessions.sort_by_key(|session| std::cmp::Reverse(session.last_attached_at));
+            Ok(sessions)
+        })
     }
 
     /// Forget one association, for example after explicit remote termination.
     pub fn forget_zellij_session(&self, host_id: &str, session: &str) -> Result<bool, Error> {
         let key = session_key(host_id, session)?;
-        let write = self.db.begin_write().map_err(db_error)?;
-        let removed = write
-            .open_table(SESSIONS)
-            .map_err(db_error)?
-            .remove(key.as_slice())
-            .map_err(db_error)?
-            .is_some();
-        write.commit().map_err(db_error)?;
-        Ok(removed)
+        self.with_write(|write| {
+            let removed = write
+                .open_table(SESSIONS)
+                .map_err(db_error)?
+                .remove(key.as_slice())
+                .map_err(db_error)?
+                .is_some();
+            write.commit().map_err(db_error)?;
+            Ok(removed)
+        })
     }
 
     pub(crate) fn forget_host_sessions_at(

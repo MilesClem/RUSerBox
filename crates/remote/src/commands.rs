@@ -14,10 +14,7 @@ pub const UPTIME: &str = "uptime";
 pub const CONN: &str = "conn";
 pub const DISK: &str = "disk";
 pub const MEM: &str = "mem";
-pub const TEMP_TYPE: &str = "tempType";
-pub const TEMP_VAL: &str = "tempVal";
 pub const DISKIO: &str = "diskio";
-pub const BATTERY: &str = "battery";
 pub const IP: &str = "ip";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,24 +61,12 @@ pub const LINUX: &[CommandSpec] = &[
         cmd: "cat /proc/meminfo | grep -E 'Mem|Swap'; echo __RBX_SWAPS__; cat /proc/swaps 2>/dev/null",
     },
     CommandSpec {
-        key: TEMP_TYPE,
-        cmd: "for z in /sys/class/thermal/thermal_zone*; do n=$(cat \"$z/type\" 2>/dev/null) && t=$(cat \"$z/temp\" 2>/dev/null) && case \"$n\" in *[![:space:]]*) case \"$t\" in *[![:space:]]*) printf '%s\\n' \"$n\";; esac;; esac; done; for d in /sys/class/hwmon/hwmon*; do n=$(cat \"$d/name\" 2>/dev/null) && t=$(cat \"$d/temp1_input\" 2>/dev/null) && case \"$n\" in *[![:space:]]*) case \"$t\" in *[![:space:]]*) printf '%s\\n' \"$n\";; esac;; esac; done",
-    },
-    CommandSpec {
-        key: TEMP_VAL,
-        cmd: "for z in /sys/class/thermal/thermal_zone*; do n=$(cat \"$z/type\" 2>/dev/null) && t=$(cat \"$z/temp\" 2>/dev/null) && case \"$n\" in *[![:space:]]*) case \"$t\" in *[![:space:]]*) printf '%s\\n' \"$t\";; esac;; esac; done; for d in /sys/class/hwmon/hwmon*; do n=$(cat \"$d/name\" 2>/dev/null) && t=$(cat \"$d/temp1_input\" 2>/dev/null) && case \"$n\" in *[![:space:]]*) case \"$t\" in *[![:space:]]*) printf '%s\\n' \"$t\";; esac;; esac; done",
-    },
-    CommandSpec {
         key: HOST,
         cmd: "grep '[^[:space:]]' /etc/hostname 2>/dev/null || uname -n",
     },
     CommandSpec {
         key: DISKIO,
         cmd: "cat /proc/diskstats",
-    },
-    CommandSpec {
-        key: BATTERY,
-        cmd: r#"for f in /sys/class/power_supply/*/uevent; do cat "$f" 2>/dev/null; echo; done"#,
     },
     CommandSpec {
         key: CPU_BRAND,

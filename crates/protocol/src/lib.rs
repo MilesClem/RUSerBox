@@ -6,10 +6,7 @@ mod history;
 pub mod metrics;
 mod request;
 pub mod terminal;
-pub use history::{
-    MetricsHistoryGpu, MetricsHistoryIface, MetricsHistoryMount, MetricsHistoryPoint,
-    MetricsHistoryTemp,
-};
+pub use history::{MetricsHistoryIface, MetricsHistoryMount, MetricsHistoryPoint};
 pub use request::{
     ChangePasswordRequest, LoginRequest, WatchTokenRequest, WebSocketTicketPurpose,
     WebSocketTicketRequest,

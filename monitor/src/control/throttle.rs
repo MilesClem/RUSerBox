@@ -8,6 +8,9 @@ use super::Error;
 
 const EXPIRE: Duration = Duration::from_secs(900);
 const CAPACITY: usize = 4096;
+/// Rate-limit persisted `WrongPassword` audit commits so unauthenticated
+/// login sprays cannot force repeated `control.redb` fsyncs on disk.
+const FAILURE_AUDIT_COOLDOWN: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 pub(super) enum Key {
@@ -25,6 +28,7 @@ struct Failure {
 #[derive(Default)]
 pub(super) struct Throttle {
     failures: HashMap<Key, Failure>,
+    last_failure_audit: Option<Instant>,
 }
 
 impl Throttle {
@@ -65,6 +69,19 @@ impl Throttle {
         }
     }
 
+    /// Returns `true` when enough time has elapsed to persist a failed-login
+    /// audit record without amplifying unauthenticated requests into disk I/O.
+    pub fn should_audit_failure(&mut self, now: Instant) -> bool {
+        if self
+            .last_failure_audit
+            .is_some_and(|at| now.saturating_duration_since(at) < FAILURE_AUDIT_COOLDOWN)
+        {
+            return false;
+        }
+        self.last_failure_audit = Some(now);
+        true
+    }
+
     pub fn clear(&mut self, keys: &[Key]) {
         for key in keys {
             self.failures.remove(key);
@@ -101,5 +118,17 @@ mod tests {
         assert!(limit.begin(&keys, at).is_ok());
         limit.failed(&keys, at);
         assert!(matches!(limit.begin(&keys, at), Err(Error::Throttled(2))));
+    }
+
+    #[test]
+    fn failure_audit_writes_are_rate_limited() {
+        let start = Instant::now();
+        let mut limit = Throttle::default();
+        assert!(limit.should_audit_failure(start));
+        assert!(!limit.should_audit_failure(start + Duration::from_secs(1)));
+        assert!(
+            !limit.should_audit_failure(start + FAILURE_AUDIT_COOLDOWN - Duration::from_millis(1))
+        );
+        assert!(limit.should_audit_failure(start + FAILURE_AUDIT_COOLDOWN));
     }
 }

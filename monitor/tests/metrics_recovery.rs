@@ -23,8 +23,6 @@ fn aggregate(n: i64) -> Aggregate {
         memory_percent: 1.0,
         disk_percent: 2.0,
         swap_percent: None,
-        temperature: None,
-        battery_percent: None,
         network_bytes: None,
         network_rate: [None, None],
         diskio_bytes: None,
@@ -42,7 +40,7 @@ fn a_later_schema_is_refused() {
         let tx = db.begin_write().unwrap();
         tx.open_table(redb::TableDefinition::<&str, u64>::new("metrics_schema"))
             .unwrap()
-            .insert("schema", 3)
+            .insert("schema", 4)
             .unwrap();
         tx.commit().unwrap();
     }

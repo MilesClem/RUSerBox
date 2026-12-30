@@ -8,18 +8,16 @@
 
 use std::{
     fs::{self, File, OpenOptions},
-    io::Read,
     os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
 
 use ruserbox_remote::{
-    ServerStatus, SystemType, common,
-    linux::{self, parse_batteries},
-    types::{Battery, BlockDevice, Disk, GpuItem, GpuMem},
+    ServerStatus, SystemType, common, linux,
+    types::{BlockDevice, Disk},
 };
 
 /// Block-device inventory to reuse across samples. A sampling worker owns its
@@ -266,62 +264,6 @@ fn os_release_block() -> String {
     all
 }
 
-fn thermal_zones() -> (String, String) {
-    thermal_zones_under("/sys/class/thermal", "/sys/class/hwmon")
-}
-
-fn thermal_zones_under(thermal: &str, hwmon: &str) -> (String, String) {
-    let mut pairs = Vec::new();
-    for zone in sorted_dirs(thermal, "thermal_zone") {
-        let ty = read_text(&zone.join("type").to_string_lossy())
-            .trim()
-            .to_string();
-        let temp = read_text(&zone.join("temp").to_string_lossy())
-            .trim()
-            .to_string();
-        if !ty.is_empty() && !temp.is_empty() {
-            pairs.push((ty, temp));
-        }
-    }
-    for hwmon in sorted_dirs(hwmon, "hwmon") {
-        let name = read_text(&hwmon.join("name").to_string_lossy())
-            .trim()
-            .to_string();
-        let temp = read_text(&hwmon.join("temp1_input").to_string_lossy())
-            .trim()
-            .to_string();
-        if !name.is_empty() && !temp.is_empty() {
-            pairs.push((name, temp));
-        }
-    }
-
-    let mut types = String::new();
-    let mut values = String::new();
-    for (ty, temp) in pairs {
-        types.push_str(&ty);
-        types.push('\n');
-        values.push_str(&temp);
-        values.push('\n');
-    }
-    (types, values)
-}
-
-fn sorted_dirs(root: &str, prefix: &str) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(prefix))
-        })
-        .collect();
-    dirs.sort();
-    dirs
-}
-
 fn block_devices() -> String {
     run("lsblk", &linux::LSBLK_ARGS)
 }
@@ -337,7 +279,6 @@ fn df() -> String {
 
 fn sample_linux(block_devices: &str, device_tree: &[BlockDevice]) -> ServerStatus {
     let mem_raw = read_text("/proc/meminfo");
-    let (temp_types, temp_values) = thermal_zones();
     let disks = collect_disks(block_devices, &df());
     let os_release = os_release_block();
 
@@ -350,7 +291,6 @@ fn sample_linux(block_devices: &str, device_tree: &[BlockDevice]) -> ServerStatu
         disks,
         block_devices: device_tree.to_vec(),
         net: linux::parse_net(&read_text("/proc/net/dev")),
-        temps: linux::parse_temps(&temp_types, &temp_values, 1000.0),
         conn: linux::parse_conn(&read_text("/proc/net/snmp")),
         uptime: common::parse_uptime(&run("uptime", &[])),
         sys: common::parse_sys_version(&os_release),
@@ -359,8 +299,6 @@ fn sample_linux(block_devices: &str, device_tree: &[BlockDevice]) -> ServerStatu
         host: common::parse_hostname(&read_text("/etc/hostname"))
             .or_else(|| common::parse_hostname(&read_text("/proc/sys/kernel/hostname"))),
         diskio: linux::parse_diskio(&read_text("/proc/diskstats")),
-        batteries: batteries(Path::new("/sys/class/power_supply")),
-        gpus: amd_gpus(Path::new("/sys/class/drm")),
         ..ServerStatus::default()
     }
 }
@@ -372,83 +310,6 @@ fn collect_disks(block_devices: &str, usage: &str) -> Vec<Disk> {
     ))
 }
 
-const MAX_SYSFS_ENTRIES: usize = 256;
-const MAX_SYSFS_BYTES: u64 = 4096;
-const MIB: i64 = 1_048_576;
-
-fn amd_gpus(root: &Path) -> Vec<GpuItem> {
-    sysfs_entries(root)
-        .into_iter()
-        .filter_map(|path| {
-            let card = path.file_name()?.to_str()?;
-            let index = card.strip_prefix("card")?;
-            if index.is_empty() || !index.bytes().all(|digit| digit.is_ascii_digit()) {
-                return None;
-            }
-            let device = path.join("device");
-            if read_sysfs(&device.join("vendor"))?.trim() != "0x1002" {
-                return None;
-            }
-            let resolved = fs::canonicalize(&device).ok();
-            let id = resolved
-                .as_deref()
-                .and_then(Path::file_name)
-                .and_then(|name| name.to_str())
-                .filter(|name| name.contains(':'))
-                .unwrap_or(card);
-            let value = |name| read_sysfs(&device.join(name))?.trim().parse::<i64>().ok();
-            let memory = match (value("mem_info_vram_used"), value("mem_info_vram_total")) {
-                (Some(used), Some(total)) if used >= 0 && total > 0 => Some(GpuMem {
-                    used: used / MIB,
-                    total: total / MIB,
-                    unit: "MiB".into(),
-                    processes: Vec::new(),
-                }),
-                _ => None,
-            };
-            Some(GpuItem {
-                id: id.to_owned(),
-                vendor: "amd".into(),
-                name: "AMD GPU".into(),
-                utilization: value("gpu_busy_percent")
-                    .filter(|usage| (0..=100).contains(usage))
-                    .map(|value| value as f64),
-                temperature: None,
-                power: None,
-                memory,
-                fan_speed: None,
-                clock_speed: None,
-            })
-        })
-        .collect()
-}
-
-fn batteries(root: &Path) -> Vec<Battery> {
-    sysfs_entries(root)
-        .into_iter()
-        .filter_map(|path| read_sysfs(&path.join("uevent")))
-        .flat_map(|uevent| parse_batteries(&uevent, true))
-        .collect()
-}
-
-fn sysfs_entries(root: &Path) -> Vec<PathBuf> {
-    let mut entries: Vec<_> = fs::read_dir(root)
-        .into_iter()
-        .flatten()
-        .take(MAX_SYSFS_ENTRIES)
-        .filter_map(|entry| entry.ok().map(|value| value.path()))
-        .collect();
-    entries.sort_unstable();
-    entries
-}
-
-fn read_sysfs(path: &Path) -> Option<String> {
-    let mut text = String::new();
-    let mut file = File::open(path).ok()?.take(MAX_SYSFS_BYTES + 1);
-    file.read_to_string(&mut text).ok()?;
-    (text.len() as u64 <= MAX_SYSFS_BYTES).then_some(text)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,37 +319,6 @@ mod tests {
         reserved_slots: 0,
     });
 
-    struct FakeSys(PathBuf);
-
-    impl FakeSys {
-        fn new(tag: &str) -> Self {
-            let root = std::env::temp_dir().join(format!(
-                "ruserbox_monitor_native_{}_{}_{tag}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
-            ));
-            Self(root)
-        }
-
-        fn device(&self, family: &str, dir: &str, files: &[(&str, &str)]) -> &Self {
-            let d = self.0.join(family).join(dir);
-            fs::create_dir_all(&d).unwrap();
-            for (file, content) in files {
-                fs::write(d.join(file), content).unwrap();
-            }
-            self
-        }
-    }
-
-    impl Drop for FakeSys {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
     #[test]
     fn sample_exposes_the_shared_status_with_cached_devices() {
         let mut state = NativeState::default();
@@ -497,74 +327,6 @@ mod tests {
         assert!(!status.cpu.is_empty());
         assert!(status.mem.is_some());
         assert_eq!(status.block_devices, state.device_tree);
-    }
-
-    #[test]
-    fn sysfs_reads_supported_gpus_and_batteries_without_vendor_processes() {
-        let root = FakeSys::new("drm-battery");
-        root.device(
-            "drm",
-            "card0/device",
-            &[
-                ("vendor", "0x1002\n"),
-                ("gpu_busy_percent", "35\n"),
-                ("mem_info_vram_used", "10485760\n"),
-                ("mem_info_vram_total", "33554432\n"),
-            ],
-        );
-        root.device("drm", "card1/device", &[("vendor", "0x1002\n")]);
-        root.device("drm", "card0-DP-1/device", &[("vendor", "0x1002\n")]);
-        root.device("drm", "card2/device", &[("vendor", "0x8086\n")]);
-        root.device(
-            "power",
-            "BAT0",
-            &[(
-                "uevent",
-                "POWER_SUPPLY_CAPACITY=42\nPOWER_SUPPLY_TECHNOLOGY=Li-poly\n",
-            )],
-        );
-
-        let gpus = amd_gpus(&root.0.join("drm"));
-        assert_eq!(gpus.len(), 2);
-        assert_eq!((&*gpus[0].id, gpus[0].utilization), ("card0", Some(35.0)));
-        let memory = gpus[0].memory.as_ref().unwrap();
-        assert_eq!(
-            (memory.used, memory.total, memory.unit.as_str()),
-            (10, 32, "MiB")
-        );
-        assert_eq!(gpus[1].utilization, None);
-        assert!(gpus[1].memory.is_none());
-        let batteries = batteries(&root.0.join("power"));
-        assert_eq!(batteries.len(), 1);
-        assert_eq!(batteries[0].percent, Some(42));
-    }
-
-    #[test]
-    fn zones_and_hwmons_come_out_line_aligned() {
-        let sys = FakeSys::new("temps");
-        sys.device(
-            "thermal",
-            "thermal_zone1",
-            &[("type", "acpitz\n"), ("temp", "20000\n")],
-        )
-        .device(
-            "thermal",
-            "thermal_zone0",
-            &[("type", "x86_pkg_temp\n"), ("temp", "44000\n")],
-        )
-        .device("thermal", "thermal_zone2", &[("type", "nvme\n")])
-        .device(
-            "hwmon",
-            "hwmon9",
-            &[("name", "k10temp\n"), ("temp1_input", "66125\n")],
-        )
-        .device("hwmon", "hwmon2", &[("name", "nvme\n")]);
-        let (types, values) = thermal_zones_under(
-            &sys.0.join("thermal").to_string_lossy(),
-            &sys.0.join("hwmon").to_string_lossy(),
-        );
-        assert_eq!(types, "x86_pkg_temp\nacpitz\nk10temp\n");
-        assert_eq!(values, "44000\n20000\n66125\n");
     }
 
     #[test]

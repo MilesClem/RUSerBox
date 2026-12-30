@@ -1,7 +1,7 @@
 //! Structured remote telemetry types and `dust`-inspired filesystem/mount aggregation.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 /// Upper bound on reported logical CPU cores to bound allocation on untrusted output.
 pub const MAX_CPU_CORES: u64 = 4096;
@@ -306,70 +306,6 @@ pub struct DiskIoPiece {
     pub sectors_write: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum BatteryStatus {
-    Charging,
-    Discharging,
-    Full,
-    Unknown,
-}
-
-impl BatteryStatus {
-    pub fn parse(status: Option<&str>) -> Self {
-        match status {
-            Some("Charging") => Self::Charging,
-            Some("Discharging") => Self::Discharging,
-            Some("Full") => Self::Full,
-            _ => Self::Unknown,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Battery {
-    pub percent: Option<i64>,
-    pub status: BatteryStatus,
-    pub name: Option<String>,
-    pub cycle: Option<i64>,
-    pub tech: Option<String>,
-}
-
-impl Battery {
-    pub fn is_li_poly(&self) -> bool {
-        self.tech.as_deref() == Some("Li-poly")
-    }
-}
-
-/// Vendor-neutral GPU reading populated by Linux DRM discovery.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct GpuItem {
-    pub id: String,
-    pub vendor: String,
-    pub name: String,
-    pub utilization: Option<f64>,
-    pub temperature: Option<i64>,
-    pub power: Option<String>,
-    pub memory: Option<GpuMem>,
-    pub fan_speed: Option<i64>,
-    pub clock_speed: Option<i64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GpuMem {
-    pub total: i64,
-    pub used: i64,
-    pub unit: String,
-    pub processes: Vec<GpuMemProcess>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GpuMemProcess {
-    pub pid: i64,
-    pub name: String,
-    pub memory: i64,
-}
-
 fn apfs_container(disk: &Disk) -> Option<(String, u64, u64)> {
     if !disk
         .fs_type
@@ -546,34 +482,5 @@ pub fn disk_total(disks: &[Disk], count_network: bool) -> DiskTotal {
         used: t.used,
         size: t.size,
         avail: t.avail,
-    }
-}
-
-/// Temperature readings in degrees Celsius keyed by sensor name.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Temperatures(pub BTreeMap<String, f64>);
-
-const CPU_TEMP_KEYS: [&str; 6] = [
-    "x86_pkg_temp",
-    "coretemp",
-    "k10temp",
-    "zenpower",
-    "cpu_thermal",
-    "soc",
-];
-
-impl Temperatures {
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// Prefer a CPU package/die temperature sensor when available, otherwise the first reading.
-    pub fn first(&self) -> Option<f64> {
-        for key in CPU_TEMP_KEYS {
-            if let Some(v) = self.0.get(key) {
-                return Some(*v);
-            }
-        }
-        self.0.values().next().copied()
     }
 }

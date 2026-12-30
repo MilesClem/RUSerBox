@@ -31,8 +31,6 @@ fn main() {
                     memory_percent: 40.0 + (minute % 7) as f64,
                     disk_percent: 61.5,
                     swap_percent: Some(2.0),
-                    temperature: (minute % 2 == 0).then_some(48.5),
-                    battery_percent: None,
                     network_bytes: Some([minute as u64 * 1_000_000, minute as u64 * 250_000]),
                     network_rate: [Some(16_666.0), Some(4_166.0)],
                     diskio_bytes: Some([minute as u64 * 4096, minute as u64 * 8192]),
@@ -69,23 +67,6 @@ fn main() {
                     rx_bytes_per_sec: 900.0,
                     tx_bytes_per_sec: 100.0,
                 },
-            },
-            Stretch {
-                start_ms: BASE_MS,
-                end_ms: BASE_MS + 7_140_000,
-                device: "card0".into(),
-                reading: Reading::Gpu {
-                    name: "Fixture GPU".into(),
-                    usage_percent: Some(12.5),
-                    memory_used_mib: Some(512),
-                    memory_total_mib: Some(8192),
-                },
-            },
-            Stretch {
-                start_ms: BASE_MS,
-                end_ms: BASE_MS + 7_140_000,
-                device: "cpu_thermal".into(),
-                reading: Reading::Temperature { celsius: 48.5 },
             },
         ])
         .unwrap();

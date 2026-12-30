@@ -15,8 +15,16 @@ fn stretch(start_ms: i64, end_ms: i64, device: &str, reading: Reading) -> Stretc
     }
 }
 
-fn temperature(start_ms: i64, end_ms: i64, device: &str, celsius: f64) -> Stretch {
-    stretch(start_ms, end_ms, device, Reading::Temperature { celsius })
+fn mount(start_ms: i64, end_ms: i64, device: &str, used_bytes: u64) -> Stretch {
+    stretch(
+        start_ms,
+        end_ms,
+        device,
+        Reading::Mount {
+            used_bytes,
+            total_bytes: 100_000,
+        },
+    )
 }
 
 #[test]
@@ -37,8 +45,7 @@ fn samples_keep_exact_window_means_atomic_retries_and_retention_after_reopen() {
         db.store_sample(5500, cpu(2.0)),
         Err(Error::ConflictingSample)
     ));
-    db.store_batch(&[temperature(1000, 9500, "sensor", 30.0)])
-        .unwrap();
+    db.store_batch(&[mount(1000, 9500, "/", 30_000)]).unwrap();
     let result = db.sample_history(1, 9999, 10_000, 3).unwrap();
     assert_eq!(result.len(), 1);
     assert_eq!(result[0].timestamp_ms, 1005);
@@ -46,7 +53,13 @@ fn samples_keep_exact_window_means_atomic_retries_and_retention_after_reopen() {
     assert_eq!(result[0].aggregate.network_rate, [None, Some(0.0)]);
     assert_eq!(
         result[0].detail,
-        [("sensor".into(), Reading::Temperature { celsius: 30.0 })]
+        [(
+            "/".into(),
+            Reading::Mount {
+                used_bytes: 30_000,
+                total_bytes: 100_000,
+            }
+        )]
     );
     assert_eq!(
         db.sample_history(1006, 5500, 10_000, 3).unwrap()[0].timestamp_ms,
@@ -79,8 +92,8 @@ fn historical_stretches_cross_buckets_and_rates_are_duration_weighted() {
     db.store_batch(&[
         stretch(0, 10_000, "eth0", rates(10_000.0)),
         stretch(10_000, 45_000, "eth0", rates(20_000.0)),
-        temperature(-36_000_000, -14_400_000, "sensor", 40.0),
-        temperature(1_000, 20_000, "sensor", 42.0),
+        mount(-36_000_000, -14_400_000, "/srv", 40_000),
+        mount(1_000, 20_000, "/srv", 42_000),
     ])
     .unwrap();
 
@@ -89,8 +102,8 @@ fn historical_stretches_cross_buckets_and_rates_are_duration_weighted() {
         .history(HistoryQuery::new(-2_000, 58_000, 10_000, &starts).unwrap())
         .unwrap();
     assert!(result[0].readings.is_empty());
-    assert_eq!(result[1].readings[0], ("eth0".into(), rates(10_000.0)));
-    assert_eq!(result[2].readings[0], ("eth0".into(), rates(20_000.0)));
+    assert_eq!(result[1].readings[1], ("eth0".into(), rates(10_000.0)));
+    assert_eq!(result[2].readings[1], ("eth0".into(), rates(20_000.0)));
     assert_eq!(result[3].readings, [("eth0".into(), rates(20_000.0))]);
     assert_eq!(result[4].readings, [("eth0".into(), rates(20_000.0))]);
     assert_eq!(result[5].readings, [("eth0".into(), rates(20_000.0))]);
@@ -99,7 +112,7 @@ fn historical_stretches_cross_buckets_and_rates_are_duration_weighted() {
     let value = db
         .history(HistoryQuery::new(5_000, 30_000, 30_000, &[0]).unwrap())
         .unwrap();
-    assert_eq!(value[0].readings[0], ("eth0".into(), rates(18_000.0)));
+    assert_eq!(value[0].readings[1], ("eth0".into(), rates(18_000.0)));
     let legacy = db
         .history(
             HistoryQuery::new(
@@ -118,13 +131,20 @@ fn historical_stretches_cross_buckets_and_rates_are_duration_weighted() {
             .unwrap(),
         )
         .unwrap();
-    assert!(legacy.iter().all(
-        |bucket| bucket.readings == [("sensor".into(), Reading::Temperature { celsius: 40.0 })]
-    ));
+    assert!(legacy.iter().all(|bucket| {
+        bucket.readings
+            == [(
+                "/srv".into(),
+                Reading::Mount {
+                    used_bytes: 40_000,
+                    total_bytes: 100_000,
+                },
+            )]
+    }));
 }
 
 #[test]
-fn single_points_optional_gpu_fields_and_large_mount_counters_keep_their_meaning() {
+fn single_points_and_large_mount_counters_keep_their_meaning() {
     let dir = tempfile::tempdir().unwrap();
     let db = MetricsStore::create(&dir.path().join("monitor.redb"), budget(8)).unwrap();
     let used = (1 << 54) + 1;
@@ -148,30 +168,32 @@ fn single_points_optional_gpu_fields_and_large_mount_counters_keep_their_meaning
             },
         ),
         stretch(
-            0,
-            5,
-            "device",
-            Reading::Gpu {
-                name: "old".into(),
-                usage_percent: None,
-                memory_used_mib: Some(7),
-                memory_total_mib: Some(16),
+            1,
+            1,
+            "single",
+            Reading::Interface {
+                rx_bytes_per_sec: 4.0,
+                tx_bytes_per_sec: 1.0,
             },
         ),
         stretch(
-            5,
-            10,
-            "device",
-            Reading::Gpu {
-                name: "new".into(),
-                usage_percent: Some(0.0),
-                memory_used_mib: None,
-                memory_total_mib: None,
+            3,
+            3,
+            "single",
+            Reading::Interface {
+                rx_bytes_per_sec: 6.0,
+                tx_bytes_per_sec: 3.0,
             },
         ),
-        temperature(1, 1, "single", 4.0),
-        temperature(3, 3, "single", 6.0),
-        temperature(10, 10, "boundary", 10.0),
+        stretch(
+            10,
+            10,
+            "boundary",
+            Reading::Interface {
+                rx_bytes_per_sec: 10.0,
+                tx_bytes_per_sec: 2.0,
+            },
+        ),
     ])
     .unwrap();
     let result = db
@@ -188,20 +210,23 @@ fn single_points_optional_gpu_fields_and_large_mount_counters_keep_their_meaning
                 }
             ),
             (
-                "device".into(),
-                Reading::Gpu {
-                    name: "new".into(),
-                    usage_percent: Some(0.0),
-                    memory_used_mib: Some(7),
-                    memory_total_mib: Some(16),
+                "single".into(),
+                Reading::Interface {
+                    rx_bytes_per_sec: 5.0,
+                    tx_bytes_per_sec: 2.0,
                 }
             ),
-            ("single".into(), Reading::Temperature { celsius: 5.0 }),
         ]
     );
     assert_eq!(
         result[1].readings,
-        [("boundary".into(), Reading::Temperature { celsius: 10.0 })]
+        [(
+            "boundary".into(),
+            Reading::Interface {
+                rx_bytes_per_sec: 10.0,
+                tx_bytes_per_sec: 2.0,
+            }
+        )]
     );
 }
 
@@ -211,21 +236,21 @@ fn restart_retains_atomic_extensions_and_retention_tracks_the_new_end() {
     let path = dir.path().join("monitor.redb");
     {
         let db = MetricsStore::create(&path, budget(3)).unwrap();
-        db.store_batch(&[temperature(0, 0, "a", 1.0), temperature(0, 2, "b", 2.0)])
+        db.store_batch(&[mount(0, 0, "a", 1_000), mount(0, 2, "b", 2_000)])
             .unwrap();
-        db.store_batch(&[temperature(0, 25, "a", 3.0), temperature(25, 25, "c", 4.0)])
+        db.store_batch(&[mount(0, 25, "a", 3_000), mount(25, 25, "c", 4_000)])
             .unwrap();
-        db.store_batch(&[temperature(0, 25, "a", 3.0)]).unwrap();
+        db.store_batch(&[mount(0, 25, "a", 3_000)]).unwrap();
         assert!(matches!(
-            db.store_batch(&[temperature(0, 26, "a", 8.0), temperature(27, 27, "d", 1.0)]),
+            db.store_batch(&[mount(0, 26, "a", 8_000), mount(27, 27, "d", 1_000)]),
             Err(Error::Capacity)
         ));
         assert!(matches!(
-            db.store_batch(&[temperature(26, 26, "d", 1.0), temperature(26, 27, "", 1.0)]),
+            db.store_batch(&[mount(26, 26, "d", 1_000), mount(26, 27, "", 1_000)]),
             Err(Error::InvalidStretch)
         ));
         assert!(matches!(
-            db.store_batch(&[temperature(0, 24, "a", 9.0)]),
+            db.store_batch(&[mount(0, 24, "a", 9_000)]),
             Err(Error::ConflictingStretch)
         ));
     }
@@ -241,8 +266,20 @@ fn restart_retains_atomic_extensions_and_retention_tracks_the_new_end() {
     assert_eq!(
         result[0].readings,
         [
-            ("a".into(), Reading::Temperature { celsius: 3.0 }),
-            ("c".into(), Reading::Temperature { celsius: 4.0 }),
+            (
+                "a".into(),
+                Reading::Mount {
+                    used_bytes: 3_000,
+                    total_bytes: 100_000,
+                }
+            ),
+            (
+                "c".into(),
+                Reading::Mount {
+                    used_bytes: 4_000,
+                    total_bytes: 100_000,
+                }
+            ),
         ]
     );
     assert_eq!(db.prune_before(26, 1).unwrap(), 1);

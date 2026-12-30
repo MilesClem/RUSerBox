@@ -1,4 +1,4 @@
-use redb::{ReadableDatabase, ReadableTable, TableDefinition, TableError, WriteTransaction};
+use redb::{ReadableTable, TableDefinition, TableError, WriteTransaction};
 use zeroize::Zeroizing;
 
 use crate::{ClientStore, Error, db_error, record};
@@ -21,8 +21,7 @@ pub struct PrivateKey {
 impl ClientStore {
     pub fn private_key(&self, id: &str) -> Result<Option<PrivateKey>, Error> {
         record::validate_name(id)?;
-        let bytes = {
-            let read = self.db.begin_read().map_err(db_error)?;
+        let Some(bytes) = self.with_read(|read| -> Result<Option<Vec<u8>>, Error> {
             let keys = match read.open_table(KEYS) {
                 Ok(keys) => keys,
                 Err(TableError::TableDoesNotExist(_)) => return Ok(None),
@@ -32,7 +31,10 @@ impl ClientStore {
                 return Ok(None);
             };
             check_record_size(row.value())?;
-            row.value().to_vec()
+            Ok(Some(row.value().to_vec()))
+        })?
+        else {
+            return Ok(None);
         };
         self.cipher.open_private_key(id, &bytes).map(Some)
     }
@@ -43,24 +45,27 @@ impl ClientStore {
             return Err(Error::Bounds);
         }
         let token = self.cipher.private_key_name(name);
-        let (id, bytes) = {
-            let read = self.db.begin_read().map_err(db_error)?;
-            let names = match read.open_table(NAMES) {
-                Ok(names) => names,
-                Err(TableError::TableDoesNotExist(_)) => return Ok(None),
-                Err(error) => return Err(db_error(error)),
-            };
-            let Some(id) = names.get(token.as_ref()).map_err(db_error)? else {
-                return Ok(None);
-            };
-            record::validate_name(id.value()).map_err(|_| Error::PrivateKeyIndex)?;
-            let keys = read.open_table(KEYS).map_err(db_error)?;
-            let row = keys
-                .get(id.value())
-                .map_err(db_error)?
-                .ok_or(Error::PrivateKeyIndex)?;
-            check_record_size(row.value())?;
-            (id.value().to_owned(), row.value().to_vec())
+        let Some((id, bytes)) =
+            self.with_read(|read| -> Result<Option<(String, Vec<u8>)>, Error> {
+                let names = match read.open_table(NAMES) {
+                    Ok(names) => names,
+                    Err(TableError::TableDoesNotExist(_)) => return Ok(None),
+                    Err(error) => return Err(db_error(error)),
+                };
+                let Some(id) = names.get(token.as_ref()).map_err(db_error)? else {
+                    return Ok(None);
+                };
+                record::validate_name(id.value()).map_err(|_| Error::PrivateKeyIndex)?;
+                let keys = read.open_table(KEYS).map_err(db_error)?;
+                let row = keys
+                    .get(id.value())
+                    .map_err(db_error)?
+                    .ok_or(Error::PrivateKeyIndex)?;
+                check_record_size(row.value())?;
+                Ok(Some((id.value().to_owned(), row.value().to_vec())))
+            })?
+        else {
+            return Ok(None);
         };
         let key = self.cipher.open_private_key(&id, &bytes)?;
         if key.name != name {
@@ -72,9 +77,10 @@ impl ClientStore {
     /// Store an exact record and its unique name atomically. The caller owns
     /// the timestamp and revision, including when importing historical rows.
     pub fn put_private_key(&self, key: &PrivateKey) -> Result<(), Error> {
-        let write = self.db.begin_write().map_err(db_error)?;
-        self.put_private_key_at(&write, key)?;
-        write.commit().map_err(db_error)
+        self.with_write(|write| {
+            self.put_private_key_at(&write, key)?;
+            write.commit().map_err(db_error)
+        })
     }
 
     pub(crate) fn put_private_key_at(
@@ -244,7 +250,7 @@ mod tests {
         store.put_private_key(&first).unwrap();
         store.put_private_key(&second).unwrap();
         let token = store.cipher.private_key_name(&first.name);
-        let write = store.db.begin_write().unwrap();
+        let write = store.db.read().unwrap().begin_write().unwrap();
         write
             .open_table(NAMES)
             .unwrap()

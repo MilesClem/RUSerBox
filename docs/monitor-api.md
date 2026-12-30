@@ -49,19 +49,19 @@ terminal tickets and closes active PTYs.
 missing or stale sample receives HTTP 503 with `metrics_unavailable`.
 
 `GET /api/v1/metrics/history?from=<epoch-seconds>&to=<epoch-seconds>`
-returns bucketed retained data for the requested range. With no `from`,
-`minutes` sets the window length, from 5 minutes to 7 days, with a default
-of 60 minutes. `max_points` ranges from 2 to 300 and defaults to 300.
-A window with no retained data returns an empty array. The configured
-retention limit is 1 to 90 days, with a default of 30.
+returns bucketed retained data for the requested range (clamped to at most 30
+days per query). With no `from`, `minutes` sets the window length, from 5
+minutes to 7 days, with a default of 60 minutes. `max_points` ranges from 2 to
+300 and defaults to 300. A window with no retained data returns an empty array.
+The configured retention limit is 1 to 90 days, with a default of 30.
 
 The collector separates counter totals from rates and uses monotonic
 elapsed time. An unavailable rate is excluded from the aggregate mean.
 Aggregate network and disk I/O rates are null when the bucket has no
-comparable measurements. A measured idle rate is zero. Device-detail fields are omitted when a bucket has no
-detail. Each available mount, interface, GPU or temperature stretch
-contributes to every overlapping bucket using duration weighting. Interface
-detail is already in bytes per second.
+comparable measurements. A measured idle rate is zero. Device-detail fields are
+omitted when a bucket has no detail. Each available mount or network interface
+stretch contributes to every overlapping bucket using duration weighting.
+Interface detail is already in bytes per second.
 
 `GET /api/v1/velocity` reports network rates and totals, CPU usage, a
 timestamp and `is_ready`. Unavailable live values are null. A measured

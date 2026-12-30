@@ -7,7 +7,7 @@ use chrono::Utc;
 use ruserbox_monitor::metrics::{Aggregate, Reading, StretchTracker};
 use ruserbox_protocol::metrics::{
     CpuReading, DiskIoCounters, InterfaceReading, LiveMetrics, NetworkCounters, StatusSummary,
-    TemperatureReading, Usage,
+    Usage,
 };
 use ruserbox_remote::{
     ServerStatus, SystemType,
@@ -62,12 +62,20 @@ pub(super) async fn run(
     output: watch::Sender<Option<Arc<Snapshot>>>,
     history: Arc<History>,
     velocity: Arc<velocity::Velocity>,
+    mut shutdown: watch::Receiver<bool>,
 ) {
     let mut collector = Collector::default();
     let mut interval = time::interval(Duration::from_secs(5));
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
-        interval.tick().await;
+        if *shutdown.borrow() {
+            return;
+        }
+        tokio::select! {
+            biased;
+            _ = shutdown.changed() => return,
+            _ = interval.tick() => {}
+        }
         let history = history.clone();
         let sampled = tokio::task::spawn_blocking(move || {
             if collector.rounds.is_multiple_of(12)
@@ -195,17 +203,6 @@ fn snapshot(
             sectors_write_exact: disk.sectors_write.to_string(),
         })
         .collect::<Vec<_>>();
-    let temperature = now.temps.first().filter(|value| value.is_finite());
-    let temps = now
-        .temps
-        .0
-        .iter()
-        .filter(|(_, value)| value.is_finite())
-        .map(|(device, &value)| TemperatureReading {
-            device: device.clone(),
-            value,
-        })
-        .collect::<Vec<_>>();
     let (swap_used, swap_total) = now.swap.map_or((0, 0), |swap| {
         (
             swap.total.saturating_sub(swap.free).saturating_mul(1024),
@@ -243,13 +240,8 @@ fn snapshot(
             network: NetworkCounters::new(rx, tx),
             ifaces,
             diskio,
-            temperature,
-            temps,
             sys: now.sys.clone(),
             uptime: now.uptime.clone(),
-            gpus: (!now.gpus.is_empty()).then(|| devices::gpu_details(&now.gpus)),
-            batteries: (!now.batteries.is_empty())
-                .then(|| devices::battery_details(&now.batteries)),
         },
         swap_areas: now.swap_areas.clone(),
         block_devices: now.block_devices.clone(),
@@ -272,7 +264,6 @@ fn snapshot(
             bytes(disk_size)
         ),
         network: format!("RX: {} / TX: {}", bytes(rx), bytes(tx)),
-        temperature: temperature.map(|value| format!("{value:.1}°C")),
         timestamp,
     };
     let aggregate = Aggregate {
@@ -280,13 +271,6 @@ fn snapshot(
         memory_percent: memory_usage,
         disk_percent: disk_usage,
         swap_percent: (swap_total != 0).then(|| percent(swap_used, swap_total)),
-        temperature,
-        battery_percent: now
-            .batteries
-            .first()
-            .and_then(|battery| battery.percent)
-            .filter(|value| (0..=100).contains(value))
-            .map(|value| value as f64),
         network_bytes,
         network_rate,
         diskio_bytes: counters::sum(&diskio_counters),

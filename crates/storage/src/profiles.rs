@@ -1,6 +1,6 @@
 use redb::{
-    ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition,
-    TableError, WriteTransaction,
+    ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition, TableError,
+    WriteTransaction,
 };
 use rkyv::rancor::Error as ArchiveError;
 use std::{collections::HashSet, ops::Bound};
@@ -179,36 +179,37 @@ impl ClientStore {
         revision: i64,
         read_target_password: bool,
     ) -> Result<SshRouteProfile, Error> {
-        let read = self.db.begin_read().map_err(db_error)?;
-        let host = self.host_at(&read, id)?;
-        if host.rev != revision {
-            return Err(Error::HostRevisionChanged);
-        }
-        let route = self.host_jumps_at(&read, id)?;
-        if route.len() > MAX_SSH_ROUTE_HOPS {
-            return Err(Error::HostJumpLimit);
-        }
-        let mut seen = HashSet::from([id]);
-        let mut jumps = Vec::with_capacity(route.len());
-        for (index, jump) in route.iter().enumerate() {
-            let jump_id = jump.target_id.as_str();
-            if !seen.insert(jump_id) {
-                return Err(Error::HostJumpCycle);
+        self.with_read(|read| {
+            let host = self.host_at(read, id)?;
+            if host.rev != revision {
+                return Err(Error::HostRevisionChanged);
             }
-            let required = self.host_jumps_at(&read, jump_id)?;
-            if !required.is_empty()
-                && !required
-                    .iter()
-                    .map(|next| &next.target_id)
-                    .eq(route[..index].iter().map(|next| &next.target_id))
-            {
-                return Err(Error::HostJumpPrefix);
+            let route = self.host_jumps_at(read, id)?;
+            if route.len() > MAX_SSH_ROUTE_HOPS {
+                return Err(Error::HostJumpLimit);
             }
-            let hop = self.host_at(&read, jump_id)?;
-            jumps.push(self.ssh_login_at(&read, hop, true)?);
-        }
-        let target = self.ssh_login_at(&read, host, read_target_password)?;
-        Ok(SshRouteProfile { target, jumps })
+            let mut seen = HashSet::from([id]);
+            let mut jumps = Vec::with_capacity(route.len());
+            for (index, jump) in route.iter().enumerate() {
+                let jump_id = jump.target_id.as_str();
+                if !seen.insert(jump_id) {
+                    return Err(Error::HostJumpCycle);
+                }
+                let required = self.host_jumps_at(read, jump_id)?;
+                if !required.is_empty()
+                    && !required
+                        .iter()
+                        .map(|next| &next.target_id)
+                        .eq(route[..index].iter().map(|next| &next.target_id))
+                {
+                    return Err(Error::HostJumpPrefix);
+                }
+                let hop = self.host_at(read, jump_id)?;
+                jumps.push(self.ssh_login_at(read, hop, true)?);
+            }
+            let target = self.ssh_login_at(read, host, read_target_password)?;
+            Ok(SshRouteProfile { target, jumps })
+        })
     }
 
     fn host_at(&self, read: &ReadTransaction, id: &str) -> Result<HostProfile, Error> {
@@ -267,23 +268,24 @@ impl ClientStore {
         if let Some(id) = after {
             validate_name(id)?;
         }
-        let read = self.db.begin_read().map_err(db_error)?;
-        let table = match read.open_table(HOSTS) {
-            Ok(table) => table,
-            Err(TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
-            Err(error) => return Err(db_error(error)),
-        };
-        let start = after.map_or(Bound::Unbounded, Bound::Excluded);
-        table
-            .range((start, Bound::Unbounded))
-            .map_err(db_error)?
-            .take(limit)
-            .map(|entry| {
-                let (id, record) = entry.map_err(db_error)?;
-                validate_name(id.value())?;
-                self.open_host_profile(id.value(), record.value())
-            })
-            .collect()
+        self.with_read(|read| {
+            let table = match read.open_table(HOSTS) {
+                Ok(table) => table,
+                Err(TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
+                Err(error) => return Err(db_error(error)),
+            };
+            let start = after.map_or(Bound::Unbounded, Bound::Excluded);
+            table
+                .range((start, Bound::Unbounded))
+                .map_err(db_error)?
+                .take(limit)
+                .map(|entry| {
+                    let (id, record) = entry.map_err(db_error)?;
+                    validate_name(id.value())?;
+                    self.open_host_profile(id.value(), record.value())
+                })
+                .collect()
+        })
     }
 
     pub fn host_count(&self) -> Result<u64, Error> {
@@ -295,12 +297,11 @@ impl ClientStore {
     }
 
     fn profile_record_count(&self, definition: TableDefinition<&str, &[u8]>) -> Result<u64, Error> {
-        let read = self.db.begin_read().map_err(db_error)?;
-        match read.open_table(definition) {
+        self.with_read(|read| match read.open_table(definition) {
             Ok(table) => table.len().map_err(db_error),
             Err(TableError::TableDoesNotExist(_)) => Ok(0),
             Err(error) => Err(db_error(error)),
-        }
+        })
     }
 
     pub fn credential(&self, id: &str) -> Result<Option<Credential>, Error> {
@@ -313,8 +314,7 @@ impl ClientStore {
         id: &str,
         decode: impl FnOnce(&[u8]) -> Result<T, Error>,
     ) -> Result<Option<T>, Error> {
-        let read = self.db.begin_read().map_err(db_error)?;
-        profile_record_at(&read, definition, id, decode)
+        self.with_read(|read| profile_record_at(read, definition, id, decode))
     }
 
     pub(crate) fn open_credential(&self, id: &str, bytes: &[u8]) -> Result<Credential, Error> {
@@ -358,26 +358,28 @@ impl ClientStore {
     pub fn put_credential(&self, credential: &Credential) -> Result<(), Error> {
         let id = credential.id.as_str();
         let record = self.seal_credential(credential)?;
-        let write = self.db.begin_write().map_err(db_error)?;
-        {
-            let mut table = write.open_table(CREDENTIALS).map_err(db_error)?;
-            if let Some(previous) = table.get(id).map_err(db_error)?
-                && self.open_credential(id, previous.value())?.kind != credential.kind
+        self.with_write(|write| {
             {
-                return Err(Error::CredentialKind);
+                let mut table = write.open_table(CREDENTIALS).map_err(db_error)?;
+                if let Some(previous) = table.get(id).map_err(db_error)?
+                    && self.open_credential(id, previous.value())?.kind != credential.kind
+                {
+                    return Err(Error::CredentialKind);
+                }
+                table.insert(id, record.as_slice()).map_err(db_error)?;
             }
-            table.insert(id, record.as_slice()).map_err(db_error)?;
-        }
-        write.commit().map_err(db_error)
+            write.commit().map_err(db_error)
+        })
     }
 
     /// Store the host and its tags together. Referenced keys and passwords are
     /// checked in the same write transaction as the host.
     pub fn put_host_profile(&self, host: &HostProfile) -> Result<(), Error> {
         let record = self.seal_host_profile(host)?;
-        let write = self.db.begin_write().map_err(db_error)?;
-        self.write_host_profile(&write, host, &record)?;
-        write.commit().map_err(db_error)
+        self.with_write(|write| {
+            self.write_host_profile(&write, host, &record)?;
+            write.commit().map_err(db_error)
+        })
     }
 
     /// Create a host and its optional new password credential atomically.
@@ -416,45 +418,48 @@ impl ClientStore {
                     .map(|record| (credential.id.as_str(), record))
             })
             .transpose()?;
-        let write = self.db.begin_write().map_err(db_error)?;
-        if write
-            .open_table(HOSTS)
-            .map_err(db_error)?
-            .get(host.id.as_str())
-            .map_err(db_error)?
-            .is_some()
-        {
-            return Err(Error::HostAlreadyExists);
-        }
-        if let Some((id, record)) = new_credential {
-            let mut credentials = write.open_table(CREDENTIALS).map_err(db_error)?;
-            if credentials.get(id).map_err(db_error)?.is_some() {
-                return Err(Error::CredentialAlreadyExists);
-            }
-            credentials
-                .insert(id, record.as_slice())
-                .map_err(db_error)?;
-        }
-        if let Some(key) = private_key {
-            if host.ssh.private_key_id.as_ref() != Some(&key.id) || host.ssh.password_id.is_some() {
-                return Err(Error::CredentialReference);
-            }
+        self.with_write(|write| {
             if write
-                .open_table(private_keys::KEYS)
+                .open_table(HOSTS)
                 .map_err(db_error)?
-                .get(key.id.as_str())
+                .get(host.id.as_str())
                 .map_err(db_error)?
                 .is_some()
             {
-                return Err(Error::CredentialAlreadyExists);
+                return Err(Error::HostAlreadyExists);
             }
-            self.put_private_key_at(&write, key)?;
-        }
-        self.write_host_profile(&write, host, &record)?;
-        if !jumps.is_empty() {
-            self.write_host_jumps_at(&write, &host.id, jumps)?;
-        }
-        write.commit().map_err(db_error)
+            if let Some((id, record)) = new_credential {
+                let mut credentials = write.open_table(CREDENTIALS).map_err(db_error)?;
+                if credentials.get(id).map_err(db_error)?.is_some() {
+                    return Err(Error::CredentialAlreadyExists);
+                }
+                credentials
+                    .insert(id, record.as_slice())
+                    .map_err(db_error)?;
+            }
+            if let Some(key) = private_key {
+                if host.ssh.private_key_id.as_ref() != Some(&key.id)
+                    || host.ssh.password_id.is_some()
+                {
+                    return Err(Error::CredentialReference);
+                }
+                if write
+                    .open_table(private_keys::KEYS)
+                    .map_err(db_error)?
+                    .get(key.id.as_str())
+                    .map_err(db_error)?
+                    .is_some()
+                {
+                    return Err(Error::CredentialAlreadyExists);
+                }
+                self.put_private_key_at(&write, key)?;
+            }
+            self.write_host_profile(&write, host, &record)?;
+            if !jumps.is_empty() {
+                self.write_host_jumps_at(&write, &host.id, jumps)?;
+            }
+            write.commit().map_err(db_error)
+        })
     }
 
     pub(crate) fn seal_host_profile(&self, host: &HostProfile) -> Result<Vec<u8>, Error> {
@@ -871,7 +876,7 @@ mod tests {
             ));
         }
 
-        let write = store.db.begin_write().unwrap();
+        let write = store.db.read().unwrap().begin_write().unwrap();
         {
             let mut table = write.open_table(HOSTS).unwrap();
             let record = table.get("a").unwrap().unwrap().value().to_vec();

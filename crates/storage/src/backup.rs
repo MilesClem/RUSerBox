@@ -5,9 +5,7 @@ use std::{
     io::{self, Write},
 };
 
-use redb::{
-    ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition, TableError, WriteTransaction,
-};
+use redb::{ReadTransaction, ReadableTable, TableDefinition, TableError, WriteTransaction};
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -141,44 +139,45 @@ impl ClientStore {
     }
 
     fn backup_payload(&self) -> Result<Payload, BackupError> {
-        let read = self.db.begin_read().map_err(db_error)?;
-        // Reserve against the fixed bound so reallocations do not leave copies
-        // of the plaintext records in freed allocations.
-        let mut data = Zeroizing::new(Vec::with_capacity(MAX_PAYLOAD));
-        data.extend_from_slice(HEADER);
-        let mut payload = Payload { data, records: 0 };
-        walk(&read, CREDENTIALS, |id, bytes| {
-            payload.append(Record::Credential(self.open_credential(id, bytes)?))
-        })?;
-        walk(&read, KEYS, |id, bytes| {
-            payload.append(Record::PrivateKey(self.cipher.open_private_key(id, bytes)?))
-        })?;
-        walk(&read, HOSTS, |id, bytes| {
-            payload.append(Record::Host(Box::new(self.open_host_profile(id, bytes)?)))
-        })?;
-        walk(&read, JUMPS, |id, bytes| {
-            payload.append(Record::JumpRoute {
-                owner: id.to_owned(),
-                jumps: self.open_host_jumps(id, bytes)?,
-            })
-        })?;
-        walk(&read, FORWARDS, |id, bytes| {
-            payload.append(Record::Forward(self.open_port_forward(id, bytes)?))
-        })?;
-        match read.open_table(SETTINGS) {
-            Ok(settings) => {
-                if let Some(record) = settings.get(APPEARANCE).map_err(db_error)? {
-                    let setting = self.cipher.open(APPEARANCE, record.value())?;
-                    payload.append(Record::Appearance {
-                        toml: Zeroizing::new(setting.toml),
-                        updated_at: setting.updated_at,
-                    })?;
+        self.with_read(|read| {
+            // Reserve against the fixed bound so reallocations do not leave copies
+            // of the plaintext records in freed allocations.
+            let mut data = Zeroizing::new(Vec::with_capacity(MAX_PAYLOAD));
+            data.extend_from_slice(HEADER);
+            let mut payload = Payload { data, records: 0 };
+            walk(read, CREDENTIALS, |id, bytes| {
+                payload.append(Record::Credential(self.open_credential(id, bytes)?))
+            })?;
+            walk(read, KEYS, |id, bytes| {
+                payload.append(Record::PrivateKey(self.cipher.open_private_key(id, bytes)?))
+            })?;
+            walk(read, HOSTS, |id, bytes| {
+                payload.append(Record::Host(Box::new(self.open_host_profile(id, bytes)?)))
+            })?;
+            walk(read, JUMPS, |id, bytes| {
+                payload.append(Record::JumpRoute {
+                    owner: id.to_owned(),
+                    jumps: self.open_host_jumps(id, bytes)?,
+                })
+            })?;
+            walk(read, FORWARDS, |id, bytes| {
+                payload.append(Record::Forward(self.open_port_forward(id, bytes)?))
+            })?;
+            match read.open_table(SETTINGS) {
+                Ok(settings) => {
+                    if let Some(record) = settings.get(APPEARANCE).map_err(db_error)? {
+                        let setting = self.cipher.open(APPEARANCE, record.value())?;
+                        payload.append(Record::Appearance {
+                            toml: Zeroizing::new(setting.toml),
+                            updated_at: setting.updated_at,
+                        })?;
+                    }
                 }
+                Err(TableError::TableDoesNotExist(_)) => {}
+                Err(error) => return Err(db_error(error).into()),
             }
-            Err(TableError::TableDoesNotExist(_)) => {}
-            Err(error) => return Err(db_error(error).into()),
-        }
-        Ok(payload)
+            Ok(payload)
+        })
     }
 
     /// Authenticate the entire archive before applying it. Every record and reference
@@ -198,7 +197,9 @@ impl ClientStore {
             return Err(BackupError::Cancelled);
         }
         let payload = crate::envelope::open(sealed, passphrase, MAX_BACKUP_FILE, MAX_PAYLOAD)?;
-        self.restore_payload(&payload, validate_appearance, cancelled)
+        let summary = self.restore_payload(&payload, validate_appearance, cancelled)?;
+        let _ = self.compact();
+        Ok(summary)
     }
 
     fn restore_payload(
@@ -211,31 +212,33 @@ impl ClientStore {
         if cancelled() {
             return Err(BackupError::Cancelled);
         }
-        let write = self.db.begin_write().map_err(db_error)?;
-        let mut stage = 0;
-        let mut imported = Imported::default();
-        let mut lines = data.split(|&byte| byte == b'\n').peekable();
-        for index in 0.. {
-            let line = lines.next().ok_or(BackupError::Format)?;
-            if line.is_empty() && lines.peek().is_none() {
-                break;
+        self.with_write(|write| {
+            let mut stage = 0;
+            let mut imported = Imported::default();
+            let mut lines = data.split(|&byte| byte == b'\n').peekable();
+            for index in 0.. {
+                let line = lines.next().ok_or(BackupError::Format)?;
+                if line.is_empty() && lines.peek().is_none() {
+                    break;
+                }
+                if index == MAX_RECORDS {
+                    return Err(BackupError::Limit);
+                }
+                if cancelled() {
+                    return Err(BackupError::Cancelled);
+                }
+                let record: Record =
+                    serde_json::from_slice(line).map_err(|_| BackupError::Format)?;
+                if record.stage() < stage {
+                    return Err(BackupError::Format);
+                }
+                stage = record.stage();
+                self.restore_record(&write, &mut imported, record, &validate_appearance)?;
             }
-            if index == MAX_RECORDS {
-                return Err(BackupError::Limit);
-            }
-            if cancelled() {
-                return Err(BackupError::Cancelled);
-            }
-            let record: Record = serde_json::from_slice(line).map_err(|_| BackupError::Format)?;
-            if record.stage() < stage {
-                return Err(BackupError::Format);
-            }
-            stage = record.stage();
-            self.restore_record(&write, &mut imported, record, &validate_appearance)?;
-        }
-        self.validate_imported_routes(&write, &imported, cancelled)?;
-        write.commit().map_err(db_error)?;
-        Ok(imported.summary)
+            self.validate_imported_routes(&write, &imported, cancelled)?;
+            write.commit().map_err(db_error)?;
+            Ok(imported.summary)
+        })
     }
 
     fn restore_record(

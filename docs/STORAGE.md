@@ -8,33 +8,39 @@ propagates key-provider errors.
 
 ## Opening, failure and recovery
 
-Versions: redb `=5.0.0` (file format v3), rkyv 0.8 with bytecheck, ring
-AES-256-GCM/HKDF-SHA256. redb has been pinned at 5.0.0 since it was
-introduced, so every client database ever written uses the same file format;
-`test/fixtures/storage/client-v1.redb`, written by the Stage I baseline code,
-is reopened by the tests.
+Versions: redb `5.0.1` (file format v3), rkyv 0.8 with bytecheck, ring
+AES-256-GCM/HKDF-SHA256. Every client database uses redb v3;
+`crates/storage/tests/fixtures/client-v1.redb`, written by the Stage I baseline
+code, is reopened by the tests.
 
-- **Open never creates.** The app calls `ClientStore::create` only when the
-  path does not exist; `ClientStore::open` on a missing path is an I/O error.
-  An empty or damaged file is refused, never initialized.
+- **Open never creates & rejects non-regular files.** The app calls
+  `ClientStore::create` only when the path does not exist; `ClientStore::open`
+  validates `symlink_metadata` first (rejecting symlinks, directories, and
+  FIFOs) and fails on a missing path. An empty or damaged file is refused,
+  never initialized.
 - **Refusals leave the file untouched.** `open` reads `schema_metadata` and
-  unwraps the master key through a read-only redb handle first. A missing,
-  cancelled, invalidated or wrong key, a later schema (`RUSerBox/client/2…`
-  is `Version`), a redb file that is not a client database (`Metadata`) or
-  malformed metadata returns an error with the file byte-for-byte unchanged.
-  Only then is the file opened for writing, and its metadata must equal what
-  was verified.
-- **Crash recovery is redb's.** A file not closed cleanly (the app was
-  killed) cannot be read read-only; redb then rebuilds its allocator state on
-  the read-write open, before the key is checked. Every committed
-  transaction survives: a writer killed with SIGKILL loses at most the
-  transaction in flight (`tests/recovery.rs`, three kill points).
-- **Damage.** redb 5.0.0 can panic, rather than return an error, while
-  repairing some damaged files (an `unwrap` in `TableTree::visit_all_pages`).
-  `open` contains that panic and returns `Damaged`. A read on an already-open
-  damaged file has not been seen to panic in the tests, but the storage worker
-  also turns a panic into an error ("Client storage worker stopped") instead
-  of crashing the app.
+  unwraps the master key through a read-only redb handle with
+  `set_check_integrity_on_open(true)` and a bounded 4 MiB cache first. A
+  missing, cancelled, invalidated or wrong key, a later schema
+  (`RUSerBox/client/2…` is `Version`), a redb file that is not a client
+  database (`Metadata`), page-checksum corruption or malformed metadata returns
+  an error with the file byte-for-byte unchanged. Only then is the file opened
+  for writing, and its metadata must equal what was verified.
+- **Crash recovery & durability.** Every write transaction enables two-phase
+  commit (`set_two_phase_commit(true)`) and quick repair
+  (`set_quick_repair(true)`). A file not closed cleanly (e.g., killed by
+  Android LMKD / SIGKILL) cannot be read read-only; redb then rebuilds its
+  allocator state on the read-write open (bounded by a 15-second repair
+  callback timeout) before the key is checked. Every committed transaction
+  survives: a writer killed with SIGKILL loses at most the transaction in
+  flight (`tests/recovery.rs`, three kill points).
+- **Damage & panic containment.** redb 5.0 can panic, rather than return an
+  error, when reading or repairing some damaged files. `ClientStore` wraps
+  open, read, write, and compaction paths in panic containment and returns
+  `Error::Damaged` instead of crashing the app.
+- **Compaction.** `ClientStore::compact()` reclaims trailing free pages via
+  `CompactionMode::Balanced` without blocking concurrent transactions, and runs
+  automatically after backup restore, host deletion, and periodic write batches.
 - **Write failures.** A failed commit (disk full, I/O error) returns an error
   and leaves the previous committed state; nothing is retried automatically.
   Tested with a real full tmpfs. A file the account can read but not write is

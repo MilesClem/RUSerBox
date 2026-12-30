@@ -544,37 +544,6 @@ pub fn parse_net(raw: &str) -> Vec<NetIface> {
     result
 }
 
-/// thermal_zone type/temp segments (Dart `Temperatures.parse`):
-/// paired line by line, name is the last path segment, value divided by divisor
-/// (Linux reports millidegree Celsius → 1000)
-///
-/// The two sides come from two independent `cat` globs, so the pairing is
-/// positional and only sound while both listed the same zones. A zone whose
-/// `temp` cannot be read contributes a line to one side and not the other,
-/// which shifts every later reading onto the preceding zone's name — a
-/// plausible-looking wrong answer. Counts that disagree are therefore reported
-/// as no temperatures at all. Pairing them at the source (one line per zone)
-/// is a change to the command manifest, which every installed status script
-/// would have to be reissued for.
-pub fn parse_temps(types_raw: &str, values_raw: &str, divisor: f64) -> Temperatures {
-    let mut temps = Temperatures::default();
-    let types: Vec<&str> = types_raw.lines().filter(|l| !l.trim().is_empty()).collect();
-    let values: Vec<&str> = values_raw
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .collect();
-    if types.len() != values.len() {
-        return temps;
-    }
-    for (t, v) in types.iter().zip(values.iter()) {
-        let name = t.rsplit('/').next().unwrap_or(t);
-        if let Ok(temp) = v.trim().parse::<f64>() {
-            temps.0.insert(name.to_string(), temp / divisor);
-        }
-    }
-    temps
-}
-
 /// Tcp lines of /proc/net/snmp (Dart `Conn.parse`):
 /// take the last `Tcp:` line; MaxConn is column 4, AttemptFails column 7
 pub fn parse_conn(raw: &str) -> Option<Conn> {
@@ -609,58 +578,6 @@ pub fn parse_diskio(raw: &str) -> Vec<DiskIoPiece> {
             })
         })
         .collect()
-}
-
-/// Multi-block power_supply uevent output (Dart `Batteries.parse`): blocks separated
-/// by blank lines, each block a KEY=VALUE list
-pub fn parse_batteries(raw: &str, only_li_poly: bool) -> Vec<Battery> {
-    let mut batteries = Vec::new();
-    let mut block: Vec<&str> = Vec::new();
-    for line in raw.lines() {
-        if !line.is_empty() {
-            block.push(line);
-            continue;
-        }
-        if let Some(battery) = parse_battery_block(&block)
-            && (!only_li_poly || battery.is_li_poly())
-        {
-            batteries.push(battery);
-        }
-        block.clear();
-    }
-    if let Some(battery) = parse_battery_block(&block)
-        && (!only_li_poly || battery.is_li_poly())
-    {
-        batteries.push(battery);
-    }
-    batteries
-}
-
-fn parse_battery_block(lines: &[&str]) -> Option<Battery> {
-    if lines.is_empty() {
-        return None;
-    }
-    let mut map = std::collections::HashMap::new();
-    for line in lines {
-        let parts: Vec<&str> = line.split('=').collect();
-        if parts.len() == 2 {
-            map.insert(parts[0], parts[1]);
-        }
-    }
-    Some(Battery {
-        percent: map
-            .get("POWER_SUPPLY_CAPACITY")
-            .and_then(|v| v.parse().ok()),
-        status: BatteryStatus::parse(map.get("POWER_SUPPLY_STATUS").copied()),
-        name: map
-            .get("POWER_SUPPLY_MODEL_NAME")
-            .or_else(|| map.get("POWER_SUPPLY_NAME"))
-            .map(|s| s.to_string()),
-        cycle: map
-            .get("POWER_SUPPLY_CYCLE_COUNT")
-            .and_then(|v| v.parse().ok()),
-        tech: map.get("POWER_SUPPLY_TECHNOLOGY").map(|s| s.to_string()),
-    })
 }
 
 /// Parse `/proc/cpuinfo` into `(brand_name, logical_core_count)` pairs in first-seen order.

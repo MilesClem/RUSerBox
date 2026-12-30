@@ -14,9 +14,20 @@ pub use profiles::{
     PortForward, SshLoginProfile, SshRouteProfile, SshSettings, StoredSshCredential, ZellijSession,
 };
 
-use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition, TableError};
+use redb::{
+    Builder, CompactionMode, Database, ReadTransaction, ReadableDatabase, ReadableTable,
+    TableDefinition, TableError, WriteTransaction,
+};
 use ring::rand::{SecureRandom, SystemRandom};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    sync::{
+        RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
+};
 use zeroize::Zeroizing;
 
 use record::{Cipher, random, validate_name};
@@ -26,6 +37,10 @@ const SETTINGS: TableDefinition<&str, &[u8]> = TableDefinition::new("toml_settin
 const SCHEMA: &[u8] = b"RUSerBox/client/1";
 const SCHEMA_FAMILY: &[u8] = b"RUSerBox/client/";
 const MAX_WRAPPED_KEY: usize = 4096;
+/// Cap redb's page cache on mobile devices instead of using its 1 GiB default.
+const CACHE_SIZE_BYTES: usize = 4 * 1024 * 1024;
+const REPAIR_TIMEOUT: Duration = Duration::from_secs(15);
+const COMPACT_WRITE_THRESHOLD: u64 = 128;
 
 #[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
 pub enum KeyError {
@@ -174,6 +189,43 @@ fn contain<T>(
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or(Err(Error::Damaged))
 }
 
+fn contain_op<T, E: From<Error>>(run: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+        .unwrap_or_else(|_| Err(Error::Damaged.into()))
+}
+
+fn client_builder(check_integrity: bool) -> Builder {
+    let deadline = Instant::now() + REPAIR_TIMEOUT;
+    let mut builder = Builder::new();
+    builder.set_cache_size(CACHE_SIZE_BYTES);
+    builder.set_check_integrity_on_open(check_integrity);
+    builder.set_repair_callback(move |session| {
+        if Instant::now() >= deadline {
+            session.abort();
+        }
+    });
+    builder
+}
+
+fn begin_durable_write(db: &Database) -> Result<WriteTransaction, Error> {
+    let mut tx = db.begin_write().map_err(db_error)?;
+    tx.set_two_phase_commit(true);
+    tx.set_quick_repair(true);
+    Ok(tx)
+}
+
+fn validate_regular_file(path: &Path) -> Result<(), Error> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "client database path must be a regular file",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 fn db_error(e: impl Into<redb::Error>) -> Error {
     Error::Database(e.into())
 }
@@ -185,8 +237,9 @@ pub struct Setting {
 }
 
 pub struct ClientStore {
-    db: Database,
+    db: RwLock<Database>,
     cipher: Cipher,
+    writes_since_compact: AtomicU64,
 }
 
 /// What `schema_metadata` holds: the schema marker is checked on read.
@@ -274,23 +327,26 @@ impl ClientStore {
         if wrapped.is_empty() || wrapped.len() > MAX_WRAPPED_KEY {
             return Err(Error::Metadata);
         }
-        let db = Database::create(&stage).map_err(db_error)?;
-        let tx = db.begin_write().map_err(db_error)?;
-        {
-            let mut meta = tx.open_table(META).map_err(db_error)?;
-            for (name, value) in [
-                ("schema", SCHEMA),
-                ("database_id", id.as_slice()),
-                ("active_key", key_id.to_be_bytes().as_slice()),
-                ("wrapped_key", wrapped.as_slice()),
-            ] {
-                meta.insert(name, value).map_err(db_error)?;
+        contain_op(|| -> Result<(), Error> {
+            let db = client_builder(false).create(&stage).map_err(db_error)?;
+            let tx = begin_durable_write(&db)?;
+            {
+                let mut meta = tx.open_table(META).map_err(db_error)?;
+                for (name, value) in [
+                    ("schema", SCHEMA),
+                    ("database_id", id.as_slice()),
+                    ("active_key", key_id.to_be_bytes().as_slice()),
+                    ("wrapped_key", wrapped.as_slice()),
+                ] {
+                    meta.insert(name, value).map_err(db_error)?;
+                }
             }
-        }
-        tx.commit().map_err(db_error)?;
+            tx.commit().map_err(db_error)?;
+            drop(db);
+            Ok(())
+        })?;
         // Link after initializing a closed, durable DB. hard_link is an
         // atomic no-replace publish on the app-private filesystem.
-        drop(db);
         let store = Self::open(&stage, provider)?;
         fs::File::open(&stage)?.sync_all()?;
         fs::hard_link(&stage, path)?;
@@ -301,9 +357,10 @@ impl ClientStore {
     /// Opens an existing file. A missing key or incompatible file is an error.
     ///
     /// The metadata is read and the key unwrapped through a read-only handle
-    /// first, so a refusal (wrong or lost key, future schema, malformed
-    /// metadata) leaves the file byte-for-byte as it was. Only then is the file
-    /// opened for writing, and its metadata must match what was verified.
+    /// first (with page-checksum verification enabled), so a refusal (wrong or
+    /// lost key, future schema, malformed metadata, or page corruption) leaves
+    /// the file byte-for-byte as it was. Only then is the file opened for
+    /// writing, and its metadata must match what was verified.
     ///
     /// A file that was not closed cleanly (the app was killed) cannot be read
     /// through a read-only handle: redb has to rebuild its allocator state
@@ -311,7 +368,8 @@ impl ClientStore {
     /// and happens before the key is checked. Nothing here ever creates a
     /// file: a missing path is an I/O error.
     pub fn open(path: &Path, provider: &impl KeyProvider) -> Result<Self, Error> {
-        let verified = match contain(|| match redb::Builder::new().open_read_only(path) {
+        validate_regular_file(path)?;
+        let verified = match contain(|| match client_builder(true).open_read_only(path) {
             Ok(read_only) => Metadata::read(&read_only).map(Ok),
             Err(error) => Ok(Err(error)),
         }) {
@@ -323,7 +381,7 @@ impl ClientStore {
             Ok(Err(error)) => return Err(db_error(error)),
             Err(error) => return Err(error),
         };
-        let (db, metadata) = contain(|| match Database::open(path) {
+        let (db, metadata) = contain(|| match client_builder(true).open(path) {
             Ok(db) => Metadata::read(&db).map(|metadata| Ok((db, metadata))),
             Err(error) => Ok(Err(error)),
         })?
@@ -339,15 +397,62 @@ impl ClientStore {
             None => provider.unwrap(&metadata.id, metadata.key_id, &metadata.wrapped)?,
         };
         Ok(Self {
-            db,
+            db: RwLock::new(db),
             cipher: Cipher::new(metadata.id, metadata.key_id, master)?,
+            writes_since_compact: AtomicU64::new(0),
         })
+    }
+
+    pub(crate) fn with_read<T, E: From<Error>>(
+        &self,
+        op: impl FnOnce(&ReadTransaction) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let guard = self.db.read().map_err(|_| Error::Damaged)?;
+        contain_op(|| {
+            let tx = guard.begin_read().map_err(db_error)?;
+            op(&tx)
+        })
+    }
+
+    pub(crate) fn with_write<T, E: From<Error>>(
+        &self,
+        op: impl FnOnce(WriteTransaction) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let result = {
+            let guard = self.db.read().map_err(|_| Error::Damaged)?;
+            contain_op(|| {
+                let tx = begin_durable_write(&guard)?;
+                op(tx)
+            })
+        };
+        if result.is_ok() {
+            self.note_write();
+        }
+        result
+    }
+
+    /// Reclaim trailing free pages without blocking concurrent readers or
+    /// writers. Returns `Ok(false)` if another transaction is active.
+    pub fn compact(&self) -> Result<bool, Error> {
+        let Ok(mut guard) = self.db.try_write() else {
+            return Ok(false);
+        };
+        contain_op(|| guard.compact(CompactionMode::Balanced).map_err(db_error))
+    }
+
+    fn note_write(&self) {
+        let writes = self
+            .writes_since_compact
+            .fetch_add(1, Ordering::Relaxed)
+            .saturating_add(1);
+        if writes >= COMPACT_WRITE_THRESHOLD && self.compact().is_ok_and(|did| did) {
+            self.writes_since_compact.store(0, Ordering::Relaxed);
+        }
     }
 
     pub fn setting(&self, name: &str) -> Result<Option<Setting>, Error> {
         validate_name(name)?;
-        let bytes = {
-            let tx = self.db.begin_read().map_err(db_error)?;
+        let Some(bytes) = self.with_read(|tx| -> Result<Option<Vec<u8>>, Error> {
             let table = match tx.open_table(SETTINGS) {
                 Ok(table) => table,
                 Err(TableError::TableDoesNotExist(_)) => return Ok(None),
@@ -359,7 +464,10 @@ impl ClientStore {
             if value.value().len() > record::MAX_SETTING_RECORD {
                 return Err(Error::Bounds);
             }
-            value.value().to_vec()
+            Ok(Some(value.value().to_vec()))
+        })?
+        else {
+            return Ok(None);
         };
         self.cipher.open(name, &bytes).map(Some)
     }
@@ -367,13 +475,14 @@ impl ClientStore {
     /// Store an authenticated TOML document with the caller's timestamp.
     pub fn put_setting(&self, name: &str, setting: &Setting) -> Result<(), Error> {
         let bytes = self.cipher.seal(name, setting)?;
-        let write = self.db.begin_write().map_err(db_error)?;
-        write
-            .open_table(SETTINGS)
-            .map_err(db_error)?
-            .insert(name, bytes.as_slice())
-            .map_err(db_error)?;
-        write.commit().map_err(db_error)
+        self.with_write(|write| -> Result<(), Error> {
+            write
+                .open_table(SETTINGS)
+                .map_err(db_error)?
+                .insert(name, bytes.as_slice())
+                .map_err(db_error)?;
+            write.commit().map_err(db_error)
+        })
     }
 }
 
@@ -526,7 +635,7 @@ mod tests {
                 scope.spawn(move || db.put_setting(&format!("setting-{i}"), &pref()).unwrap());
             }
         });
-        let read = db.db.begin_read().unwrap();
+        let read = db.db.read().unwrap().begin_read().unwrap();
         let table = read.open_table(SETTINGS).unwrap();
         let mut nonces = HashSet::new();
         for row in table.iter().unwrap() {
@@ -542,7 +651,7 @@ mod tests {
         for path in [path, clone] {
             let reopened = ClientStore::open(&path, &HostProvider([4; 32])).unwrap();
             reopened.put_setting("setting-0", &pref()).unwrap();
-            let read = reopened.db.begin_read().unwrap();
+            let read = reopened.db.read().unwrap().begin_read().unwrap();
             let table = read.open_table(SETTINGS).unwrap();
             let bytes = table.get("setting-0").unwrap().unwrap();
             assert!(nonces.insert(bytes.value()[12..56].to_vec()));
@@ -564,7 +673,7 @@ mod tests {
         let wire = b"existing SSH public key";
         db.remember_host_key(endpoint, "ssh-ed25519", wire).unwrap();
         let old_bytes = b"prior sealed record";
-        let write = db.db.begin_write().unwrap();
+        let write = db.db.read().unwrap().begin_write().unwrap();
         write
             .open_table(OLD_SETTINGS)
             .unwrap()
@@ -580,9 +689,39 @@ mod tests {
             db.host_key(endpoint, "ssh-ed25519").unwrap().as_deref(),
             Some(wire.as_slice())
         );
-        let read = db.db.begin_read().unwrap();
+        let read = db.db.read().unwrap().begin_read().unwrap();
         let table = read.open_table(OLD_SETTINGS).unwrap();
         assert_eq!(table.get("appearance").unwrap().unwrap().value(), old_bytes);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn opening_a_symlink_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.redb");
+        let link = dir.path().join("link.redb");
+        let key = HostProvider([9; 32]);
+        drop(ClientStore::create(&real, &key).unwrap());
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(matches!(
+            ClientStore::open(&link, &key),
+            Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::InvalidInput
+        ));
+    }
+
+    #[test]
+    fn compact_preserves_records_and_reopens_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("client.redb");
+        let key = HostProvider([11; 32]);
+        let store = ClientStore::create(&path, &key).unwrap();
+        for i in 0..32 {
+            store.put_setting(&format!("k-{i}"), &pref()).unwrap();
+        }
+        store.compact().unwrap();
+        drop(store);
+        let reopened = ClientStore::open(&path, &key).unwrap();
+        assert!(reopened.setting("k-31").unwrap().is_some());
     }
 
     #[test]

@@ -47,7 +47,6 @@ pub struct ServerStatus {
     /// Block device hierarchy (`lsblk`), sizes in bytes.
     pub block_devices: Vec<BlockDevice>,
     pub net: Vec<NetIface>,
-    pub temps: Temperatures,
     pub conn: Option<Conn>,
     pub uptime: Option<String>,
     pub sys: Option<String>,
@@ -56,36 +55,10 @@ pub struct ServerStatus {
     pub host: Option<String>,
     pub ips: Vec<String>,
     pub diskio: Vec<DiskIoPiece>,
-    pub batteries: Vec<Battery>,
-    pub gpus: Vec<GpuItem>,
-}
-
-/// Options that affect status parsing.
-#[derive(Debug, Clone, Copy)]
-pub struct ParseOptions {
-    /// Divisor applied to temperature readings. Linux thermal zones report
-    /// millidegrees Celsius (`1000.0`); direct Celsius readings use `1.0`.
-    pub temp_divisor: f64,
-}
-
-impl Default for ParseOptions {
-    fn default() -> Self {
-        Self {
-            temp_divisor: 1000.0,
-        }
-    }
 }
 
 /// Parses raw command output keyed by the identifiers in [`commands`].
 pub fn parse_status(system: SystemType, raw: &HashMap<String, String>) -> ServerStatus {
-    parse_status_opts(system, raw, ParseOptions::default())
-}
-
-pub fn parse_status_opts(
-    system: SystemType,
-    raw: &HashMap<String, String>,
-    opts: ParseOptions,
-) -> ServerStatus {
     let get = |key: &str| raw.get(key).map(String::as_str).unwrap_or("");
     let mut status = ServerStatus {
         uptime: common::parse_uptime(get(commands::UPTIME)),
@@ -104,17 +77,11 @@ pub fn parse_status_opts(
             status.disks = linux::parse_disk(get(commands::DISK));
             status.block_devices = linux::parse_block_devices(get(commands::DISK));
             status.net = linux::parse_net(get(commands::NET));
-            status.temps = linux::parse_temps(
-                get(commands::TEMP_TYPE),
-                get(commands::TEMP_VAL),
-                opts.temp_divisor,
-            );
             status.conn = linux::parse_conn(get(commands::CONN));
             status.sys = common::parse_sys_version(get(commands::SYS));
             status.os_id = common::parse_os_id(get(commands::SYS));
             status.os_id_like = common::parse_os_id_like(get(commands::SYS));
             status.diskio = linux::parse_diskio(get(commands::DISKIO));
-            status.batteries = linux::parse_batteries(get(commands::BATTERY), true);
         }
         SystemType::Bsd => {
             status.cpu = bsd::parse_cpu(get(commands::CPU));

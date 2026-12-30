@@ -1,4 +1,4 @@
-use redb::{ReadableDatabase, ReadableTable, TableDefinition, TableError, WriteTransaction};
+use redb::{ReadableTable, TableDefinition, TableError, WriteTransaction};
 
 use crate::{ClientStore, Error, db_error, record};
 
@@ -71,8 +71,7 @@ impl ClientStore {
         algorithm: &str,
     ) -> Result<Option<Vec<u8>>, Error> {
         let id = endpoint.record_id(algorithm)?;
-        let bytes = {
-            let read = self.db.begin_read().map_err(db_error)?;
+        let Some(bytes) = self.with_read(|read| -> Result<Option<Vec<u8>>, Error> {
             let table = match read.open_table(PINS) {
                 Ok(table) => table,
                 Err(TableError::TableDoesNotExist(_)) => return Ok(None),
@@ -81,7 +80,10 @@ impl ClientStore {
             let Some(value) = table.get(id.as_slice()).map_err(db_error)? else {
                 return Ok(None);
             };
-            bounded_record(value.value())?
+            bounded_record(value.value()).map(Some)
+        })?
+        else {
+            return Ok(None);
         };
         self.cipher.open_pin(&id, &bytes).map(Some)
     }
@@ -91,30 +93,31 @@ impl ClientStore {
         endpoint: KnownHostEndpoint<'_>,
     ) -> Result<Vec<String>, Error> {
         let prefix = endpoint.prefix()?;
-        let mut names = Vec::new();
-        let read = self.db.begin_read().map_err(db_error)?;
-        let table = match read.open_table(PINS) {
-            Ok(table) => table,
-            Err(TableError::TableDoesNotExist(_)) => return Ok(names),
-            Err(e) => return Err(db_error(e)),
-        };
-        // These identifiers only reorder already-enabled protocol algorithms.
-        // Accepted trust always comes from reading an authenticated record.
-        for entry in table.range(prefix.as_slice()..).map_err(db_error)? {
-            let (key, _) = entry.map_err(db_error)?;
-            let Some(suffix) = key.value().strip_prefix(prefix.as_slice()) else {
-                break;
+        self.with_read(|read| {
+            let mut names = Vec::new();
+            let table = match read.open_table(PINS) {
+                Ok(table) => table,
+                Err(TableError::TableDoesNotExist(_)) => return Ok(names),
+                Err(e) => return Err(db_error(e)),
             };
-            if suffix.is_empty() || suffix.len() > 128 {
-                return Err(Error::Bounds);
+            // These identifiers only reorder already-enabled protocol algorithms.
+            // Accepted trust always comes from reading an authenticated record.
+            for entry in table.range(prefix.as_slice()..).map_err(db_error)? {
+                let (key, _) = entry.map_err(db_error)?;
+                let Some(suffix) = key.value().strip_prefix(prefix.as_slice()) else {
+                    break;
+                };
+                if suffix.is_empty() || suffix.len() > 128 {
+                    return Err(Error::Bounds);
+                }
+                let name = std::str::from_utf8(suffix).map_err(|_| Error::Envelope)?;
+                if names.len() == 64 {
+                    return Err(Error::Bounds);
+                }
+                names.push(name.to_owned());
             }
-            let name = std::str::from_utf8(suffix).map_err(|_| Error::Envelope)?;
-            if names.len() == 64 {
-                return Err(Error::Bounds);
-            }
-            names.push(name.to_owned());
-        }
-        Ok(names)
+            Ok(names)
+        })
     }
 
     /// Save the key after an explicit first-use confirmation. A concurrent
@@ -128,26 +131,31 @@ impl ClientStore {
     ) -> Result<(), Error> {
         let id = endpoint.record_id(algorithm)?;
         let sealed = self.cipher.seal_pin(&id, wire_key)?;
-        let write = self.db.begin_write().map_err(db_error)?;
-        let mut table = write.open_table(PINS).map_err(db_error)?;
-        let current = table
-            .get(id.as_slice())
-            .map_err(db_error)?
-            .map(|value| bounded_record(value.value()))
-            .transpose()?;
-        if let Some(current) = current {
-            drop(table);
-            write.abort().map_err(db_error)?;
-            if self.cipher.open_pin(&id, &current)? != wire_key {
-                return Err(Error::HostKeyMismatch);
+        let existing = self.with_write(|write| -> Result<Option<Vec<u8>>, Error> {
+            let mut table = write.open_table(PINS).map_err(db_error)?;
+            let current = table
+                .get(id.as_slice())
+                .map_err(db_error)?
+                .map(|value| bounded_record(value.value()))
+                .transpose()?;
+            if let Some(current) = current {
+                drop(table);
+                write.abort().map_err(db_error)?;
+                return Ok(Some(current));
             }
-            return Ok(());
+            table
+                .insert(id.as_slice(), sealed.as_slice())
+                .map_err(db_error)?;
+            drop(table);
+            write.commit().map_err(db_error)?;
+            Ok(None)
+        })?;
+        if let Some(current) = existing
+            && self.cipher.open_pin(&id, &current)? != wire_key
+        {
+            return Err(Error::HostKeyMismatch);
         }
-        table
-            .insert(id.as_slice(), sealed.as_slice())
-            .map_err(db_error)?;
-        drop(table);
-        write.commit().map_err(db_error)
+        Ok(())
     }
 
     /// Authenticated pins for one endpoint, for display before replacement.
@@ -178,40 +186,42 @@ impl ClientStore {
         reviewed: &[PinnedHostKey],
     ) -> Result<usize, Error> {
         let prefix = endpoint.prefix()?;
-        let write = self.db.begin_write().map_err(db_error)?;
-        let mut current = Vec::new();
-        {
-            let table = write.open_table(PINS).map_err(db_error)?;
-            for entry in table.range(prefix.as_slice()..).map_err(db_error)? {
-                let (key, value) = entry.map_err(db_error)?;
-                let Some(suffix) = key.value().strip_prefix(prefix.as_slice()) else {
-                    break;
-                };
-                let algorithm = std::str::from_utf8(suffix).map_err(|_| Error::Envelope)?;
-                let wire_key = self
-                    .cipher
-                    .open_pin(key.value(), &bounded_record(value.value())?)?;
-                current.push((
-                    key.value().to_vec(),
-                    PinnedHostKey {
-                        algorithm: algorithm.to_owned(),
-                        wire_key,
-                    },
-                ));
+        self.with_write(|write| {
+            let mut current = Vec::new();
+            {
+                let table = write.open_table(PINS).map_err(db_error)?;
+                for entry in table.range(prefix.as_slice()..).map_err(db_error)? {
+                    let (key, value) = entry.map_err(db_error)?;
+                    let Some(suffix) = key.value().strip_prefix(prefix.as_slice()) else {
+                        break;
+                    };
+                    let algorithm = std::str::from_utf8(suffix).map_err(|_| Error::Envelope)?;
+                    let wire_key = self
+                        .cipher
+                        .open_pin(key.value(), &bounded_record(value.value())?)?;
+                    current.push((
+                        key.value().to_vec(),
+                        PinnedHostKey {
+                            algorithm: algorithm.to_owned(),
+                            wire_key,
+                        },
+                    ));
+                }
             }
-        }
-        if current.len() != reviewed.len() || !current.iter().all(|(_, pin)| reviewed.contains(pin))
-        {
-            return Err(Error::HostKeysChanged);
-        }
-        {
-            let mut table = write.open_table(PINS).map_err(db_error)?;
-            for (key, _) in &current {
-                table.remove(key.as_slice()).map_err(db_error)?;
+            if current.len() != reviewed.len()
+                || !current.iter().all(|(_, pin)| reviewed.contains(pin))
+            {
+                return Err(Error::HostKeysChanged);
             }
-        }
-        write.commit().map_err(db_error)?;
-        Ok(current.len())
+            {
+                let mut table = write.open_table(PINS).map_err(db_error)?;
+                for (key, _) in &current {
+                    table.remove(key.as_slice()).map_err(db_error)?;
+                }
+            }
+            write.commit().map_err(db_error)?;
+            Ok(current.len())
+        })
     }
 
     /// Remove every pin of a profile, for any endpoint.
