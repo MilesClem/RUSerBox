@@ -35,7 +35,12 @@ mod remote_zellij;
 mod review;
 mod server_admin;
 
-use review::{GridArea, Inspector};
+use review::{GridArea, Inspector, OpenAction};
+
+const LIVE_LONG_PRESS_SECS: f64 = 0.35;
+const LIVE_LONG_PRESS_MAX_MOVE: f32 = 12.0;
+const LIVE_DOUBLE_TAP_SECS: f64 = 0.35;
+const LIVE_DOUBLE_TAP_MAX_DIST: f32 = 28.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Page {
@@ -60,6 +65,12 @@ pub(super) struct WorkspaceUi {
     keyboard_open: bool,
     pub preedit: String,
     review: Inspector,
+    live_drag_px: f32,
+    live_press_time: Option<f64>,
+    live_press_origin: Option<egui::Pos2>,
+    live_last_tap_time: f64,
+    live_last_tap_pos: Option<egui::Pos2>,
+    live_tap_count: u8,
 }
 
 struct HostForm {
@@ -124,6 +135,12 @@ impl WorkspaceUi {
             keyboard_open: false,
             preedit: String::new(),
             review: Inspector::default(),
+            live_drag_px: 0.0,
+            live_press_time: None,
+            live_press_origin: None,
+            live_last_tap_time: 0.0,
+            live_last_tap_pos: None,
+            live_tap_count: 0,
         })
     }
 
@@ -154,22 +171,11 @@ impl WorkspaceUi {
     }
 
     pub fn toolbar(&mut self, ui: &mut Ui) {
-        use crate::platform::accessibility::expose;
-
         let prior = self.page;
         ui.horizontal_wrapped(|ui| {
-            expose(
-                ui.selectable_value(&mut self.page, Page::Machines, "Machines"),
-                "Machines",
-            );
-            expose(
-                ui.selectable_value(&mut self.page, Page::Workspace, "Workspace"),
-                "Workspace",
-            );
-            expose(
-                ui.selectable_value(&mut self.page, Page::Settings, "Settings"),
-                "Settings",
-            );
+            ui.selectable_value(&mut self.page, Page::Machines, "Machines");
+            ui.selectable_value(&mut self.page, Page::Workspace, "Workspace");
+            ui.selectable_value(&mut self.page, Page::Settings, "Settings");
         });
         if self.page != prior {
             self.review.close();
@@ -191,58 +197,71 @@ impl WorkspaceUi {
             .frame(
                 Frame::new()
                     .fill(color(palette.surfaces.panel))
-                    .inner_margin(8),
+                    .inner_margin(6),
             )
             .show(ui, |ui| {
                 if self.client.preparing_connection() {
                     ui.label("Preparing SSH connection…");
                 }
                 let selected = self.client.focused();
-                ui.horizontal_wrapped(|ui| {
-                    for (id, host) in self.client.tabs() {
-                        if ui.selectable_label(selected == Some(id), host).clicked() {
-                            focus = Some(id);
-                        }
-                    }
-                });
-                if let Some(selected) = selected {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(self.status());
-                        let background = self.client.background_terminal_status(selected);
-                        if background == Some(BackgroundStatus::Running) {
-                            ui.label("Background SSH active");
-                        } else if self.client.accepts_input()
-                            && background != Some(BackgroundStatus::Starting)
-                            && ui
-                                .button("Keep this SSH connection in background")
-                                .clicked()
-                            && let Err(error) = self.client.start_background_terminal(app, selected)
-                        {
-                            self.client.error = Some(error.to_string());
-                        }
-                        if let Some(message) = background.and_then(BackgroundStatus::message) {
-                            ui.label(message);
-                        }
-                        if self.live_connection() && ui.button("Disconnect").clicked() {
-                            disconnect = Some(selected);
-                        }
-                        if ui.button("Close tab").clicked() {
-                            close = Some(selected);
-                        }
-                        let label = if self.review.active() {
-                            "Live terminal"
-                        } else {
-                            "History"
-                        };
-                        let available =
-                            matches!(self.client.focused_state(), Some(TabState::Terminal(_)));
-                        history = ui
-                            .add_enabled(
-                                self.review.active() || available && !self.review.busy(),
-                                Button::new(label),
-                            )
-                            .clicked();
+                egui::ScrollArea::horizontal()
+                    .id_salt("session_tabs")
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for (id, host) in self.client.tabs() {
+                                if ui.selectable_label(selected == Some(id), host).clicked() {
+                                    focus = Some(id);
+                                }
+                            }
+                        });
                     });
+                if let Some(selected) = selected {
+                    egui::ScrollArea::horizontal()
+                        .id_salt("session_actions")
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(self.status());
+                                let background = self.client.background_terminal_status(selected);
+                                if background == Some(BackgroundStatus::Running) {
+                                    ui.label("Background SSH");
+                                } else if self.client.accepts_input()
+                                    && background != Some(BackgroundStatus::Starting)
+                                    && ui.button("Background").clicked()
+                                    && let Err(error) =
+                                        self.client.start_background_terminal(app, selected)
+                                {
+                                    self.client.error = Some(error.to_string());
+                                }
+                                if let Some(message) =
+                                    background.and_then(BackgroundStatus::message)
+                                {
+                                    ui.label(message);
+                                }
+                                if self.live_connection() && ui.button("Disconnect").clicked() {
+                                    disconnect = Some(selected);
+                                }
+                                if ui.button("Close").clicked() {
+                                    close = Some(selected);
+                                }
+                                let label = if self.review.active() {
+                                    "Live"
+                                } else {
+                                    "Select / History"
+                                };
+                                let available = matches!(
+                                    self.client.focused_state(),
+                                    Some(TabState::Terminal(_))
+                                );
+                                history = ui
+                                    .add_enabled(
+                                        self.review.active() || available && !self.review.busy(),
+                                        Button::new(label),
+                                    )
+                                    .clicked();
+                            });
+                        });
                 } else if !self.client.preparing_connection() {
                     ui.label("Open a host from Machines.");
                 }
@@ -274,7 +293,7 @@ impl WorkspaceUi {
                 .frame(
                     Frame::new()
                         .fill(color(palette.surfaces.panel))
-                        .inner_margin(8),
+                        .inner_margin(6),
                 )
                 .show(ui, |ui| {
                     self.review.controls(ui, app, self.client.runtime())
@@ -285,7 +304,7 @@ impl WorkspaceUi {
                 .frame(
                     Frame::new()
                         .fill(color(palette.surfaces.panel))
-                        .inner_margin(8),
+                        .inner_margin(6),
                 )
                 .show(ui, |ui| {
                     if !self.preedit.is_empty() {
@@ -310,11 +329,11 @@ impl WorkspaceUi {
         });
         if let Some(viewport) = self.viewport.filter(|view| view.dimensions().is_some()) {
             if let Some(frame) = self.review.frame(viewport) {
-                self.review.interact(ui, viewport, &frame);
+                self.review.interact(ui, viewport, &frame, palette);
             } else if self.keys_target_terminal()
                 && let Some(frame) = self.client.snapshot()
             {
-                self.forward_mouse(ui, viewport, &frame);
+                self.interact_live(ui, app, viewport, &frame);
             }
         }
     }
@@ -350,28 +369,33 @@ impl WorkspaceUi {
         })
     }
 
-    fn forward_mouse(
+    fn interact_live(
         &mut self,
         ui: &Ui,
+        app: &AndroidApp,
         viewport: TerminalViewport,
         frame: &crate::services::terminal::Snapshot,
     ) {
-        if frame.modes.mouse_tracking == MouseTracking::Off {
-            return;
-        }
         let grid = GridArea::new(ui, viewport, frame);
         let target = ui.interact(
             grid.rect,
-            ui.scope_id().with("terminal-mouse"),
-            Sense::click(),
+            ui.scope_id().with("terminal-live"),
+            Sense::click_and_drag(),
         );
-        let modifiers = ui.input(|input| Modifiers {
-            ctrl: input.modifiers.ctrl,
-            alt: input.modifiers.alt,
-            shift: input.modifiers.shift,
-            meta: input.modifiers.mac_cmd,
+        let (input_time, pointer_down, pointer_pos, modifiers) = ui.input(|input| {
+            (
+                input.time,
+                input.pointer.primary_down(),
+                input.pointer.interact_pos(),
+                Modifiers {
+                    ctrl: input.modifiers.ctrl,
+                    alt: input.modifiers.alt,
+                    shift: input.modifiers.shift,
+                    meta: input.modifiers.mac_cmd,
+                },
+            )
         });
-        let event = |pos, action| {
+        let make_mouse = |pos, action| {
             let point = grid.cell(pos);
             MouseEvent {
                 row: point.row - frame.first_row,
@@ -380,6 +404,124 @@ impl WorkspaceUi {
                 modifiers,
             }
         };
+
+        // Long-press on live terminal enters Termux/foot word selection directly.
+        if target.is_pointer_button_down_on() {
+            if self.live_press_time.is_none() {
+                self.live_press_time = Some(input_time);
+                self.live_press_origin = pointer_pos;
+            } else if let (Some(started), Some(origin), Some(pos)) =
+                (self.live_press_time, self.live_press_origin, pointer_pos)
+            {
+                let held = input_time - started;
+                if pos.distance(origin) <= LIVE_LONG_PRESS_MAX_MOVE {
+                    if held >= LIVE_LONG_PRESS_SECS {
+                        self.live_press_time = None;
+                        self.live_press_origin = None;
+                        self.live_drag_px = 0.0;
+                        let pt = grid.cell(pos);
+                        self.open_history_with(
+                            app,
+                            OpenAction::SelectWord {
+                                row_from_top: pt.row - frame.first_row,
+                                column: pt.column,
+                            },
+                        );
+                        return;
+                    } else {
+                        let remaining = (LIVE_LONG_PRESS_SECS - held).max(0.01);
+                        ui.ctx().request_repaint_after_secs(remaining as f32);
+                    }
+                }
+            }
+        } else if !pointer_down {
+            self.live_press_time = None;
+            self.live_press_origin = None;
+        }
+
+        // Smooth 1:1 vertical touch drag:
+        // - When remote app requests mouse tracking (vim/tmux/htop/less), translate into mouse wheel rows.
+        // - Otherwise, pulling downward seamlessly enters scrollback history at the dragged offset.
+        if target.drag_started() {
+            self.live_drag_px = 0.0;
+        }
+        let drag_y = target.drag_delta().y;
+        if drag_y.abs() > 0.0 {
+            self.live_drag_px += drag_y;
+            if frame.modes.mouse_tracking != MouseTracking::Off {
+                let rows = (self.live_drag_px / grid.cell_h).trunc();
+                if rows != 0.0
+                    && let Some(pos) = target.interact_pointer_pos().or(pointer_pos)
+                {
+                    self.live_drag_px -= rows * grid.cell_h;
+                    let wheel = if rows > 0.0 {
+                        WheelDirection::Up
+                    } else {
+                        WheelDirection::Down
+                    };
+                    for _ in 0..rows.abs().min(8.0) as usize {
+                        if !self.client.send(TerminalInput::Mouse(make_mouse(
+                            pos,
+                            MouseAction::Scroll(wheel),
+                        ))) {
+                            break;
+                        }
+                    }
+                }
+            } else if self.live_drag_px >= grid.cell_h * 0.6 && frame.scrollback_rows > 0 {
+                let rows = (self.live_drag_px / grid.cell_h).round().max(1.0) as isize;
+                self.live_drag_px = 0.0;
+                self.live_press_time = None;
+                self.open_history_with(app, OpenAction::ScrollRows(-rows));
+                return;
+            }
+        }
+        if target.drag_stopped() {
+            self.live_drag_px = 0.0;
+        }
+
+        if frame.modes.mouse_tracking == MouseTracking::Off {
+            // Double-tap selects word; triple-tap selects full line (foot/Termux).
+            if target.clicked()
+                && let Some(pos) = target.interact_pointer_pos()
+            {
+                let close = self
+                    .live_last_tap_pos
+                    .is_some_and(|prev| prev.distance(pos) <= LIVE_DOUBLE_TAP_MAX_DIST)
+                    && (input_time - self.live_last_tap_time) <= LIVE_DOUBLE_TAP_SECS;
+                self.live_tap_count = if close {
+                    self.live_tap_count.saturating_add(1)
+                } else {
+                    1
+                };
+                self.live_last_tap_time = input_time;
+                self.live_last_tap_pos = Some(pos);
+                let pt = grid.cell(pos);
+                match self.live_tap_count {
+                    2 => {
+                        self.open_history_with(
+                            app,
+                            OpenAction::SelectWord {
+                                row_from_top: pt.row - frame.first_row,
+                                column: pt.column,
+                            },
+                        );
+                    }
+                    3 => {
+                        self.live_tap_count = 0;
+                        self.open_history_with(
+                            app,
+                            OpenAction::SelectLine {
+                                row_from_top: pt.row - frame.first_row,
+                            },
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
+
         if let Some(pos) = target.interact_pointer_pos() {
             for (pointer, button) in [
                 (egui::PointerButton::Primary, MouseButton::Left),
@@ -387,7 +529,7 @@ impl WorkspaceUi {
                 (egui::PointerButton::Middle, MouseButton::Middle),
             ] {
                 if target.clicked_by(pointer) {
-                    self.client.send(TerminalInput::MouseClick(event(
+                    self.client.send(TerminalInput::MouseClick(make_mouse(
                         pos,
                         MouseAction::Press(button),
                     )));
@@ -413,10 +555,10 @@ impl WorkspaceUi {
                 ] {
                     let wheel = if delta > 0.0 { positive } else { negative };
                     for _ in 0..delta.abs().ceil().clamp(0.0, 8.0) as usize {
-                        if !self
-                            .client
-                            .send(TerminalInput::Mouse(event(pos, MouseAction::Scroll(wheel))))
-                        {
+                        if !self.client.send(TerminalInput::Mouse(make_mouse(
+                            pos,
+                            MouseAction::Scroll(wheel),
+                        ))) {
                             return;
                         }
                     }
@@ -461,12 +603,23 @@ impl WorkspaceUi {
     }
 
     pub fn open_history(&mut self, app: &AndroidApp, search: bool) {
+        self.open_history_with(
+            app,
+            if search {
+                OpenAction::Search
+            } else {
+                OpenAction::Browse
+            },
+        );
+    }
+
+    fn open_history_with(&mut self, app: &AndroidApp, action: OpenAction) {
         if let (Some(tab), Some(TabState::Terminal(control))) =
             (self.client.focused(), self.client.focused_state())
         {
             self.close_keyboard();
             self.review
-                .open(self.client.runtime(), app, tab, control, search);
+                .open(self.client.runtime(), app, tab, control, action);
         }
     }
 
@@ -481,73 +634,66 @@ impl WorkspaceUi {
     }
 
     fn keybar(&mut self, ui: &mut Ui, app: &AndroidApp) {
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .button(if self.keyboard_open {
-                    "Hide keyboard"
-                } else {
-                    "Keyboard"
-                })
-                .clicked()
-            {
-                if self.keyboard_open {
-                    self.close_keyboard();
-                } else {
-                    self.keyboard_open = true;
-                }
-            }
-            if ui.button("Paste").on_hover_text("Ctrl+Shift+V").clicked() {
-                self.paste_clipboard(app);
-            }
-            for (label, modifier) in [
-                ("Ctrl", Modifier::Ctrl),
-                ("Alt", Modifier::Alt),
-                ("Shift", Modifier::Shift),
-            ] {
-                let level = self.client.key_modifiers.level(modifier);
-                let label = match level {
-                    Level::Off => label.into(),
-                    Level::Once => format!("{label} once"),
-                    Level::Locked => format!("{label} locked"),
-                };
-                if ui.selectable_label(level != Level::Off, label).clicked() {
-                    self.client.key_modifiers.cycle(modifier);
-                }
-            }
-            for (label, key) in [
-                ("Esc", Key::Escape),
-                ("Tab", Key::Tab),
-                ("Enter", Key::Enter),
-                ("⌫", Key::Backspace),
-                ("←", Key::Left),
-                ("↑", Key::Up),
-                ("↓", Key::Down),
-                ("→", Key::Right),
-            ] {
-                if ui.button(label).clicked() {
-                    self.key(key, Modifiers::default());
-                }
-            }
-            ui.menu_button("More keys", |ui| {
-                for (label, key) in [
-                    ("Home", Key::Home),
-                    ("End", Key::End),
-                    ("Page Up", Key::PageUp),
-                    ("Page Down", Key::PageDown),
-                    ("Insert", Key::Insert),
-                    ("Delete", Key::Delete),
-                ] {
-                    if ui.button(label).clicked() {
-                        self.key(key, Modifiers::default());
+        egui::ScrollArea::horizontal()
+            .id_salt("terminal_keybar")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .button(if self.keyboard_open { "Hide KB" } else { "KB" })
+                        .clicked()
+                    {
+                        if self.keyboard_open {
+                            self.close_keyboard();
+                        } else {
+                            self.keyboard_open = true;
+                        }
                     }
-                }
-                for key in 1..=12 {
-                    if ui.button(format!("F{key}")).clicked() {
-                        self.key(Key::Function(key), Modifiers::default());
+                    if ui.button("Paste").clicked() {
+                        self.paste_clipboard(app);
                     }
-                }
+                    for (label, modifier) in [
+                        ("Ctrl", Modifier::Ctrl),
+                        ("Alt", Modifier::Alt),
+                        ("Shift", Modifier::Shift),
+                    ] {
+                        let level = self.client.key_modifiers.level(modifier);
+                        let text = match level {
+                            Level::Off => label.into(),
+                            Level::Once => format!("{label}·1"),
+                            Level::Locked => format!("{label}·L"),
+                        };
+                        if ui.selectable_label(level != Level::Off, text).clicked() {
+                            self.client.key_modifiers.cycle(modifier);
+                        }
+                    }
+                    for (label, key) in [
+                        ("Esc", Key::Escape),
+                        ("Tab", Key::Tab),
+                        ("←", Key::Left),
+                        ("↓", Key::Down),
+                        ("↑", Key::Up),
+                        ("→", Key::Right),
+                        ("Home", Key::Home),
+                        ("End", Key::End),
+                        ("PgUp", Key::PageUp),
+                        ("PgDn", Key::PageDown),
+                        ("⌫", Key::Backspace),
+                        ("Enter", Key::Enter),
+                        ("Ins", Key::Insert),
+                        ("Del", Key::Delete),
+                    ] {
+                        if ui.button(label).clicked() {
+                            self.key(key, Modifiers::default());
+                        }
+                    }
+                    for key in 1..=12 {
+                        if ui.button(format!("F{key}")).clicked() {
+                            self.key(Key::Function(key), Modifiers::default());
+                        }
+                    }
+                });
             });
-        });
     }
 
     pub fn editor_target(&self, ctx: &Context) -> Option<Target> {

@@ -267,7 +267,7 @@ impl Presentation {
                 if !ui.is_current(&paint) {
                     Some(Duration::ZERO)
                 } else if terminal && display.renderer.terminal_needs_redraw() {
-                    Some(Duration::from_millis(8))
+                    Some(Duration::from_millis(4))
                 } else {
                     state.rendered();
                     ui.next_repaint()
@@ -275,7 +275,7 @@ impl Presentation {
             }
             Ok(Outcome::Busy) => {
                 self.prepared = Some(paint);
-                Some(Duration::from_millis(8))
+                Some(Duration::from_millis(2))
             }
             Ok(Outcome::Reconfigure) => {
                 self.reconfigure = true;

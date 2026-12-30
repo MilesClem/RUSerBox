@@ -35,13 +35,33 @@ const PUSH_CONSTANT_STAGES: vk::ShaderStageFlags = vk::ShaderStageFlags::from_ra
     vk::ShaderStageFlags::VERTEX.as_raw() | vk::ShaderStageFlags::FRAGMENT.as_raw(),
 );
 
+const MAX_TRACKED_PATCHES: usize = 24;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PatchRect {
+    rev: u64,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+}
+
+#[derive(Clone)]
+struct TextureEntry {
+    delta: ImageDelta,
+    full_gen: u64,
+    rev: u64,
+    patches: Vec<PatchRect>,
+}
+
 #[derive(Clone, Default)]
-pub(crate) struct TextureSet(BTreeMap<TextureId, ImageDelta>);
+pub(crate) struct TextureSet(BTreeMap<TextureId, TextureEntry>);
 
 #[derive(Default)]
 pub(crate) struct GuiTextures {
     active: TextureSet,
     retire: Vec<TextureId>,
+    next_rev: u64,
 }
 
 pub(crate) struct GuiFrame {
@@ -66,6 +86,11 @@ impl GuiTextures {
         })
     }
 
+    fn bump_rev(&mut self) -> u64 {
+        self.next_rev = self.next_rev.wrapping_add(1).max(1);
+        self.next_rev
+    }
+
     fn update(&mut self, mut delta: TexturesDelta) -> Result<()> {
         for id in self.retire.drain(..) {
             self.active.0.remove(&id);
@@ -85,21 +110,36 @@ impl GuiTextures {
                 return Err("egui texture pixel count does not match its dimensions".into());
             }
             if let Some([x, y]) = image.pos {
+                let rev = self.bump_rev();
                 let current = self
                     .active
                     .0
                     .get_mut(&id)
                     .ok_or("egui patch has no full texture")?;
-                patch_texture(current, patch, x, y)?;
-                current.options = image.options;
+                patch_texture(&mut current.delta, patch, x, y)?;
+                let options_changed = current.delta.options != image.options;
+                current.delta.options = image.options;
+                current.rev = rev;
+                if options_changed || current.patches.len() >= MAX_TRACKED_PATCHES {
+                    current.full_gen = rev;
+                    current.patches.clear();
+                } else {
+                    current.patches.push(PatchRect {
+                        rev,
+                        x: x as u32,
+                        y: y as u32,
+                        w: width as u32,
+                        h: height as u32,
+                    });
+                }
             } else {
                 let used = self
                     .active
                     .0
                     .iter()
                     .filter(|(old, _)| **old != id)
-                    .map(|(_, img)| {
-                        let [w, h] = img.image.resolution();
+                    .map(|(_, entry)| {
+                        let [w, h] = entry.delta.image.resolution();
                         w * h
                     })
                     .sum::<usize>();
@@ -108,7 +148,16 @@ impl GuiTextures {
                 {
                     return Err("egui texture memory budget exceeded".into());
                 }
-                self.active.0.insert(id, image);
+                let rev = self.bump_rev();
+                self.active.0.insert(
+                    id,
+                    TextureEntry {
+                        delta: image,
+                        full_gen: rev,
+                        rev,
+                        patches: Vec::new(),
+                    },
+                );
             }
         }
         Ok(())
@@ -253,6 +302,11 @@ struct GpuTexture {
     view: vk::ImageView,
     sampler: vk::Sampler,
     descriptor_set: vk::DescriptorSet,
+    width: u32,
+    height: u32,
+    options: TextureOptions,
+    full_gen: u64,
+    rev: u64,
 }
 
 impl Drop for GpuTexture {
@@ -282,8 +336,9 @@ pub(super) struct GuiRenderer {
     pipeline_layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
     slots: [MeshSlot; 2],
+    staging: Option<MappedBuffer>,
+    staging_scratch: Vec<u8>,
     gpu_textures: BTreeMap<TextureId, GpuTexture>,
-    textures: TextureSet,
     fences: [vk::Fence; 2],
     next_mesh: usize,
     vertex_scratch: Vec<u8>,
@@ -379,8 +434,9 @@ impl GuiRenderer {
             pipeline_layout,
             pipeline,
             slots,
+            staging: None,
+            staging_scratch: Vec::new(),
             gpu_textures: BTreeMap::new(),
-            textures: TextureSet::default(),
             fences: [vk::Fence::null(); 2],
             next_mesh: 0,
             vertex_scratch: Vec::new(),
@@ -390,17 +446,17 @@ impl GuiRenderer {
     }
 
     pub fn has_textures(&self, textures: &TextureSet) -> bool {
-        self.textures.0.len() == textures.0.len()
+        self.gpu_textures.len() == textures.0.len()
             && textures.0.iter().all(|(id, expected)| {
-                self.textures
-                    .0
-                    .get(id)
-                    .is_some_and(|actual| same_image(actual, expected))
+                self.gpu_textures.get(id).is_some_and(|actual| {
+                    actual.full_gen == expected.full_gen && actual.rev == expected.rev
+                })
             })
     }
 
     /// Run on the maintenance worker after the frame submission fences have
-    /// completed. Uploads full textures to device-local images.
+    /// completed. Applies in-place sub-rect patches where possible and uploads
+    /// full textures only when newly created, resized, or options changed.
     pub fn upload(
         &mut self,
         ctx: &Arc<Context>,
@@ -416,19 +472,36 @@ impl GuiRenderer {
         for id in stale {
             self.free_gpu_texture(id);
         }
-        for (id, info) in &textures.0 {
-            if !self
-                .textures
-                .0
-                .get(id)
-                .is_some_and(|current| same_image(current, info))
-            {
-                self.free_gpu_texture(*id);
-                let uploaded = self.upload_one(ctx, pool, info)?;
-                self.gpu_textures.insert(*id, uploaded);
+        for (id, entry) in &textures.0 {
+            let [width, height] = entry.delta.image.resolution();
+            let can_patch = self.gpu_textures.get(id).is_some_and(|gpu| {
+                gpu.full_gen == entry.full_gen
+                    && gpu.width == width as u32
+                    && gpu.height == height as u32
+                    && gpu.options == entry.delta.options
+            });
+            if can_patch {
+                let current_rev = self.gpu_textures[id].rev;
+                if current_rev == entry.rev {
+                    continue;
+                }
+                let patches: Vec<PatchRect> = entry
+                    .patches
+                    .iter()
+                    .copied()
+                    .filter(|patch| patch.rev > current_rev)
+                    .collect();
+                if !patches.is_empty() {
+                    let image = self.gpu_textures[id].image;
+                    self.patch_gpu_image(ctx, pool, image, &entry.delta, &patches)?;
+                    self.gpu_textures.get_mut(id).unwrap().rev = entry.rev;
+                    continue;
+                }
             }
+            self.free_gpu_texture(*id);
+            let uploaded = self.upload_one(ctx, pool, entry)?;
+            self.gpu_textures.insert(*id, uploaded);
         }
-        self.textures = textures.clone();
         Ok(())
     }
 
@@ -444,29 +517,108 @@ impl GuiRenderer {
         }
     }
 
-    fn upload_one(
-        &self,
+    fn write_staging(&mut self, ctx: &Arc<Context>, bytes: &[u8]) -> Result<vk::Buffer> {
+        let required = bytes.len().max(256);
+        match &mut self.staging {
+            Some(buf) => buf.ensure_capacity(required, "egui-texture-staging")?,
+            None => {
+                self.staging = Some(MappedBuffer::new(
+                    ctx.clone(),
+                    required.next_power_of_two(),
+                    vk::BufferUsageFlags::TRANSFER_SRC,
+                    "egui-texture-staging",
+                )?);
+            }
+        }
+        let buf = self.staging.as_mut().unwrap();
+        buf.write_bytes(bytes)?;
+        Ok(buf.buffer)
+    }
+
+    fn patch_gpu_image(
+        &mut self,
         ctx: &Arc<Context>,
         pool: vk::CommandPool,
+        image: vk::Image,
         delta: &ImageDelta,
+        patches: &[PatchRect],
+    ) -> Result<()> {
+        let ImageData::Color(color) = &delta.image;
+        let [width, _] = color.resolution();
+        let pixels = color.pixels();
+        self.staging_scratch.clear();
+        let mut regions = Vec::with_capacity(patches.len());
+        for patch in patches {
+            let offset = self.staging_scratch.len() as u64;
+            let px = patch.x as usize;
+            let py = patch.y as usize;
+            let pw = patch.w as usize;
+            let ph = patch.h as usize;
+            self.staging_scratch.reserve(pw * ph * 4);
+            for row in 0..ph {
+                let start = (py + row) * width + px;
+                for pixel in &pixels[start..start + pw] {
+                    self.staging_scratch.extend_from_slice(&pixel.to_array());
+                }
+            }
+            regions.push(
+                vk::BufferImageCopy::default()
+                    .buffer_offset(offset)
+                    .image_subresource(
+                        vk::ImageSubresourceLayers::default()
+                            .aspect_mask(vk::ImageAspectFlags::COLOR)
+                            .layer_count(1),
+                    )
+                    .image_offset(vk::Offset3D {
+                        x: patch.x as i32,
+                        y: patch.y as i32,
+                        z: 0,
+                    })
+                    .image_extent(vk::Extent3D {
+                        width: patch.w,
+                        height: patch.h,
+                        depth: 1,
+                    }),
+            );
+        }
+        let scratch = std::mem::take(&mut self.staging_scratch);
+        let staging_buffer = self.write_staging(ctx, &scratch);
+        self.staging_scratch = scratch;
+        let staging_buffer = staging_buffer?;
+        submit_image_copy(
+            ctx,
+            pool,
+            staging_buffer,
+            image,
+            vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+            vk::PipelineStageFlags::FRAGMENT_SHADER,
+            vk::AccessFlags::SHADER_READ,
+            &regions,
+        )
+    }
+
+    fn upload_one(
+        &mut self,
+        ctx: &Arc<Context>,
+        pool: vk::CommandPool,
+        entry: &TextureEntry,
     ) -> Result<GpuTexture> {
+        let delta = &entry.delta;
         let ImageData::Color(color) = &delta.image;
         let [width, height] = color.resolution();
         let byte_len = width
             .checked_mul(height)
             .and_then(|px| px.checked_mul(4))
             .ok_or("egui texture byte size overflow")?;
-        let mut staging = MappedBuffer::new(
-            ctx.clone(),
-            byte_len,
-            vk::BufferUsageFlags::TRANSFER_SRC,
-            "egui-texture-staging",
-        )?;
-        let mut raw = Vec::with_capacity(byte_len);
+        self.staging_scratch.clear();
+        self.staging_scratch.reserve(byte_len);
         for pixel in color.pixels() {
-            raw.extend_from_slice(&pixel.to_array());
+            self.staging_scratch.extend_from_slice(&pixel.to_array());
         }
-        staging.write_bytes(&raw)?;
+        let scratch = std::mem::take(&mut self.staging_scratch);
+        let staging_buffer = self.write_staging(ctx, &scratch);
+        self.staging_scratch = scratch;
+        let staging_buffer = staging_buffer?;
 
         let dev = &ctx.device;
         let extent = vk::Extent3D {
@@ -495,6 +647,11 @@ impl GuiRenderer {
             view: vk::ImageView::null(),
             sampler: vk::Sampler::null(),
             descriptor_set: vk::DescriptorSet::null(),
+            width: width as u32,
+            height: height as u32,
+            options: delta.options,
+            full_gen: entry.full_gen,
+            rev: entry.rev,
         };
         unsafe {
             let memory = gpu.allocation.insert(ctx.allocate(&AllocationCreateDesc {
@@ -516,90 +673,23 @@ impl GuiRenderer {
             gpu.sampler = dev.create_sampler(&sampler_info(delta.options), None)?;
         }
 
-        let cmd = unsafe {
-            dev.allocate_command_buffers(
-                &vk::CommandBufferAllocateInfo::default()
-                    .command_pool(pool)
-                    .level(vk::CommandBufferLevel::PRIMARY)
-                    .command_buffer_count(1),
-            )?[0]
-        };
-        let fence = unsafe { dev.create_fence(&vk::FenceCreateInfo::default(), None) };
-        let fence = match fence {
-            Ok(f) => f,
-            Err(err) => {
-                unsafe { dev.free_command_buffers(pool, &[cmd]) };
-                return Err(err.into());
-            }
-        };
-
-        let upload_res: Result<()> = (|| unsafe {
-            dev.begin_command_buffer(
-                cmd,
-                &vk::CommandBufferBeginInfo::default()
-                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-            )?;
-            let to_dst = vk::ImageMemoryBarrier::default()
-                .old_layout(vk::ImageLayout::UNDEFINED)
-                .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .image(image)
-                .subresource_range(color_range())
-                .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
-            dev.cmd_pipeline_barrier(
-                cmd,
-                vk::PipelineStageFlags::TOP_OF_PIPE,
-                vk::PipelineStageFlags::TRANSFER,
-                vk::DependencyFlags::empty(),
-                &[],
-                &[],
-                &[to_dst],
-            );
-            let region = vk::BufferImageCopy::default()
-                .image_subresource(
-                    vk::ImageSubresourceLayers::default()
-                        .aspect_mask(vk::ImageAspectFlags::COLOR)
-                        .layer_count(1),
-                )
-                .image_extent(extent);
-            dev.cmd_copy_buffer_to_image(
-                cmd,
-                staging.buffer,
-                image,
-                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
-                &[region],
-            );
-            let to_sample = vk::ImageMemoryBarrier::default()
-                .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
-                .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
-                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
-                .image(image)
-                .subresource_range(color_range())
-                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
-                .dst_access_mask(vk::AccessFlags::SHADER_READ);
-            dev.cmd_pipeline_barrier(
-                cmd,
-                vk::PipelineStageFlags::TRANSFER,
-                vk::PipelineStageFlags::FRAGMENT_SHADER,
-                vk::DependencyFlags::empty(),
-                &[],
-                &[],
-                &[to_sample],
-            );
-            dev.end_command_buffer(cmd)?;
-            let cmds = [cmd];
-            let submits = [vk::SubmitInfo::default().command_buffers(&cmds)];
-            dev.queue_submit(ctx.graphics, &submits, fence)?;
-            dev.wait_for_fences(&[fence], true, u64::MAX)?;
-            Ok(())
-        })();
-        unsafe {
-            dev.destroy_fence(fence, None);
-            dev.free_command_buffers(pool, &[cmd]);
-        }
-        upload_res?;
+        let region = vk::BufferImageCopy::default()
+            .image_subresource(
+                vk::ImageSubresourceLayers::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .layer_count(1),
+            )
+            .image_extent(extent);
+        submit_image_copy(
+            ctx,
+            pool,
+            staging_buffer,
+            image,
+            vk::ImageLayout::UNDEFINED,
+            vk::PipelineStageFlags::TOP_OF_PIPE,
+            vk::AccessFlags::empty(),
+            &[region],
+        )?;
 
         let layouts = [self.descriptor_layout];
         let set = unsafe {
@@ -920,9 +1010,94 @@ fn create_egui_pipeline(
     })
 }
 
-fn same_image(a: &ImageDelta, b: &ImageDelta) -> bool {
-    let (ImageData::Color(a_pixels), ImageData::Color(b_pixels)) = (&a.image, &b.image);
-    Arc::ptr_eq(a_pixels, b_pixels) && a.options == b.options
+#[allow(clippy::too_many_arguments)]
+fn submit_image_copy(
+    ctx: &Arc<Context>,
+    pool: vk::CommandPool,
+    staging: vk::Buffer,
+    image: vk::Image,
+    old_layout: vk::ImageLayout,
+    src_stage: vk::PipelineStageFlags,
+    src_access: vk::AccessFlags,
+    regions: &[vk::BufferImageCopy],
+) -> Result<()> {
+    let dev = &ctx.device;
+    let cmd = unsafe {
+        dev.allocate_command_buffers(
+            &vk::CommandBufferAllocateInfo::default()
+                .command_pool(pool)
+                .level(vk::CommandBufferLevel::PRIMARY)
+                .command_buffer_count(1),
+        )?[0]
+    };
+    let fence = match unsafe { dev.create_fence(&vk::FenceCreateInfo::default(), None) } {
+        Ok(f) => f,
+        Err(err) => {
+            unsafe { dev.free_command_buffers(pool, &[cmd]) };
+            return Err(err.into());
+        }
+    };
+    let res: Result<()> = (|| unsafe {
+        dev.begin_command_buffer(
+            cmd,
+            &vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+        )?;
+        let to_dst = vk::ImageMemoryBarrier::default()
+            .old_layout(old_layout)
+            .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(image)
+            .subresource_range(color_range())
+            .src_access_mask(src_access)
+            .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
+        dev.cmd_pipeline_barrier(
+            cmd,
+            src_stage,
+            vk::PipelineStageFlags::TRANSFER,
+            vk::DependencyFlags::empty(),
+            &[],
+            &[],
+            &[to_dst],
+        );
+        dev.cmd_copy_buffer_to_image(
+            cmd,
+            staging,
+            image,
+            vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+            regions,
+        );
+        let to_sample = vk::ImageMemoryBarrier::default()
+            .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+            .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .image(image)
+            .subresource_range(color_range())
+            .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+            .dst_access_mask(vk::AccessFlags::SHADER_READ);
+        dev.cmd_pipeline_barrier(
+            cmd,
+            vk::PipelineStageFlags::TRANSFER,
+            vk::PipelineStageFlags::FRAGMENT_SHADER,
+            vk::DependencyFlags::empty(),
+            &[],
+            &[],
+            &[to_sample],
+        );
+        dev.end_command_buffer(cmd)?;
+        let cmds = [cmd];
+        let submits = [vk::SubmitInfo::default().command_buffers(&cmds)];
+        dev.queue_submit(ctx.graphics, &submits, fence)?;
+        dev.wait_for_fences(&[fence], true, u64::MAX)?;
+        Ok(())
+    })();
+    unsafe {
+        dev.destroy_fence(fence, None);
+        dev.free_command_buffers(pool, &[cmd]);
+    }
+    res
 }
 
 #[cfg(test)]
@@ -942,6 +1117,7 @@ mod tests {
         delta.push(id, full);
         textures.update(delta).unwrap();
         let previous = textures.active.clone();
+        let initial_gen = previous.0[&id].full_gen;
         let patch = ImageDelta::partial(
             [1, 0],
             ColorImage::filled([1, 2], Color32::BLUE),
@@ -952,13 +1128,25 @@ mod tests {
         delta.free(id);
         textures.update(delta).unwrap();
         let current = &textures.active.0[&id];
-        let ImageData::Color(image) = &current.image;
-        assert_eq!(current.pos, None);
+        assert_eq!(current.full_gen, initial_gen);
+        assert!(current.rev > initial_gen);
+        assert_eq!(
+            current.patches,
+            vec![PatchRect {
+                rev: current.rev,
+                x: 1,
+                y: 0,
+                w: 1,
+                h: 2,
+            }]
+        );
+        let ImageData::Color(image) = &current.delta.image;
+        assert_eq!(current.delta.pos, None);
         assert_eq!(
             image.pixels(),
             [Color32::RED, Color32::BLUE, Color32::RED].repeat(2)
         );
-        let ImageData::Color(image) = &previous.0[&id].image;
+        let ImageData::Color(image) = &previous.0[&id].delta.image;
         assert_eq!(image.pixels(), [Color32::RED; 6]);
         textures.update(TexturesDelta::default()).unwrap();
         assert!(textures.active.0.is_empty());

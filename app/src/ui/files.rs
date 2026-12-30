@@ -90,7 +90,6 @@ impl FilesPane {
         }
         match &mut self.connection {
             Connection::Preparing(_) => {
-                ui.spinner();
                 ui.label("Preparing verified file connection…");
                 !ui.button("Cancel").clicked()
             }

@@ -101,14 +101,21 @@ impl Cache {
         let mut runs = HashMap::new();
         for row in grid.cells.chunks(stride).take(rows) {
             for cell in row.iter().take(columns) {
-                if cell.width() != 0 && !cell.rendition().hidden && !cell.text().trim().is_empty() {
-                    runs.entry(cell.text()).or_insert_with(|| {
-                        let run = self.fonts.shape(viewport.font, cell.text());
-                        for glyph in &*run {
-                            self.slots.get(glyph.glyph);
-                        }
-                        run
-                    });
+                let attr = cell.rendition();
+                if cell.width() != 0 && !attr.hidden && !cell.text().trim().is_empty() {
+                    runs.entry((cell.text(), attr.bold, attr.italic))
+                        .or_insert_with(|| {
+                            let run = self.fonts.shape(
+                                viewport.font,
+                                cell.text(),
+                                attr.bold,
+                                attr.italic,
+                            );
+                            for glyph in &*run {
+                                self.slots.get(glyph.glyph);
+                            }
+                            run
+                        });
                 }
             }
         }
@@ -180,7 +187,7 @@ impl Cache {
                     scene.quad(cell_bounds, [0.0; 4], bg, 0);
                 }
                 if !attr.hidden
-                    && let Some(run) = runs.get(cell.text())
+                    && let Some(run) = runs.get(&(cell.text(), attr.bold, attr.italic))
                 {
                     let run_width: f32 = run.iter().map(|glyph| glyph.advance).sum();
                     let scale = base_scale.min(cell_bounds[2] / run_width.abs().max(1.0));

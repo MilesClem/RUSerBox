@@ -33,7 +33,6 @@ EXPECTED_ACTIVITY = f"{EXPECTED_PACKAGE}.NativeClientActivity"
 JAVA_CLASSES = [
     "AppLockPrompt",
     "ClientKeystore",
-    "NativeAccessibility",
     "NativeClientActivity",
     "NativeInput",
     "NativeSystemUi",
@@ -45,8 +44,6 @@ REQUIRED_JNI_EXPORTS = [
     "ANativeActivity_onCreate",
     "android_main",
     "Java_dev_milesarch_ruserbox_AppLockPrompt_deliver",
-    "Java_dev_milesarch_ruserbox_NativeAccessibility_click",
-    "Java_dev_milesarch_ruserbox_NativeAccessibility_stateChanged",
     "Java_dev_milesarch_ruserbox_NativeInput_deliver",
     "Java_dev_milesarch_ruserbox_NativeSystemUi_publishBack",
     "Java_dev_milesarch_ruserbox_NativeSystemUi_publishInsets",

@@ -118,7 +118,7 @@ impl MonitorUi {
         }
         if self.pending.is_some() {
             ui.horizontal(|ui| {
-                ui.spinner();
+                ui.label("Loading monitor data…");
                 if ui.button("Cancel request").clicked() {
                     self.pending = None;
                     self.next_update = Instant::now() + REFRESH_INTERVAL;

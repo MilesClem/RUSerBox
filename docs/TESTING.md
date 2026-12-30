@@ -169,5 +169,5 @@ Pass each item and note the logcat result.
 
 The recorded checks cover Linux host execution and Android packaging. Device
 acceptance remains open for signing-lineage updates, Vulkan presentation,
-rotation, resume, physical keyboards, Chinese IME, SAF, accessibility,
-Keystore, and performance. [Graphics](GRAPHICS.md#presentation-completion)
+rotation, resume, physical keyboards, Chinese IME, SAF, Keystore, and
+performance. [Graphics](GRAPHICS.md#presentation-completion)

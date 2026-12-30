@@ -12,18 +12,20 @@ use crate::services::terminal::font::TerminalFont;
 const BUNDLED: [&[u8]; 1] = [include_bytes!(
     "../../../fonts/HackNerdFontMono-Regular.ttf"
 )];
-const MAX_CLUSTERS_PER_FONT: usize = 1024;
+const MAX_CLUSTERS_PER_FONT: usize = 2048;
 const MAX_GLYPHS_PER_CLUSTER: usize = 12;
 
 #[cfg(target_os = "android")]
-const MAX_FALLBACK_BYTES: usize = 64 * 1024 * 1024;
+const MAX_FALLBACK_BYTES: usize = 96 * 1024 * 1024;
 #[cfg(target_os = "android")]
-const MAX_FALLBACK_FACES: usize = 5;
+const MAX_FALLBACK_FACES: usize = 16;
 
 #[cfg(target_os = "android")]
 thread_local! {
-    // The maintenance worker owns the matcher, independently of the renderer handoff.
-    static MATCHER: RefCell<Option<crate::FontMatcher>> = const { RefCell::new(None) };
+    // The maintenance worker owns per-style matchers, independently of the renderer handoff.
+    // Indexed by style_bits: bit 0 = bold (700 vs 400), bit 1 = italic.
+    static MATCHERS: RefCell<[Option<crate::FontMatcher>; 4]> =
+        const { RefCell::new([None, None, None, None]) };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -103,9 +105,15 @@ pub(super) struct Fonts {
     fallback_files: HashMap<PathBuf, ruserbox_fonts::FontData>,
     #[cfg(target_os = "android")]
     fallback_bytes: usize,
+    #[cfg(target_os = "android")]
+    noto_cjk: [Option<Option<crate::AndroidFont>>; 2],
 }
 
-type ShapedClusters = HashMap<Box<str>, Arc<[Positioned]>>;
+type ShapedClusters = HashMap<Box<str>, [Option<Arc<[Positioned]>>; 4]>;
+
+fn style_bits(bold: bool, italic: bool) -> usize {
+    usize::from(bold) | (usize::from(italic) << 1)
+}
 
 impl Fonts {
     pub fn new() -> Result<Self> {
@@ -122,41 +130,89 @@ impl Fonts {
             fallback_files: HashMap::new(),
             #[cfg(target_os = "android")]
             fallback_bytes: 0,
+            #[cfg(target_os = "android")]
+            noto_cjk: [None, None],
         })
     }
 
-    pub fn shape(&mut self, font: TerminalFont, cluster: &str) -> Arc<[Positioned]> {
+    pub fn shape(
+        &mut self,
+        font: TerminalFont,
+        cluster: &str,
+        bold: bool,
+        italic: bool,
+    ) -> Arc<[Positioned]> {
         let index = match font {
             TerminalFont::Hack => 0,
         };
-        if let Some(run) = self.clusters[index].get(cluster) {
+        let style = style_bits(bold, italic);
+        if let Some(run) = self.clusters[index]
+            .get(cluster)
+            .and_then(|slots| slots[style].as_ref())
+        {
             return run.clone();
         }
         let mut run = self.faces[index].shape(index as u8, cluster);
         #[cfg(target_os = "android")]
         if run.is_none() {
-            run = self.fallback(cluster);
+            run = self.fallback(cluster, bold, italic);
         }
         if run.is_none() {
             run = self.faces[index].shape(index as u8, "□");
         }
         let run = run.unwrap_or_default();
         let clusters = &mut self.clusters[index];
-        if clusters.len() == MAX_CLUSTERS_PER_FONT {
+        if clusters.len() == MAX_CLUSTERS_PER_FONT && !clusters.contains_key(cluster) {
             clusters.clear();
         }
-        clusters.insert(cluster.into(), run.clone());
+        clusters
+            .entry(cluster.into())
+            .or_insert_with(|| [None, None, None, None])[style] = Some(run.clone());
         run
     }
 
     #[cfg(target_os = "android")]
-    fn fallback(&mut self, cluster: &str) -> Option<Arc<[Positioned]>> {
-        let font = MATCHER.with_borrow_mut(|matcher| {
+    fn fallback(&mut self, cluster: &str, bold: bool, italic: bool) -> Option<Arc<[Positioned]>> {
+        use crate::platform::fonts::{
+            WEIGHT_BOLD, WEIGHT_REGULAR, find_noto_cjk, is_cjk_cluster, preferred_cjk_locales,
+        };
+
+        let target_weight = if bold { WEIGHT_BOLD } else { WEIGHT_REGULAR };
+        if is_cjk_cluster(cluster) {
+            let slot = usize::from(bold);
+            let noto = self.noto_cjk[slot]
+                .get_or_insert_with(|| find_noto_cjk(target_weight, preferred_cjk_locales()))
+                .clone();
+            if let Some(font) = noto
+                && let Some(run) = self.shape_with_fallback(font, cluster)
+            {
+                return Some(run);
+            }
+        }
+
+        let style = style_bits(bold, italic);
+        let font = MATCHERS.with_borrow_mut(|matchers| {
+            let matcher = &mut matchers[style];
             if matcher.is_none() {
-                *matcher = crate::FontMatcher::new(400, false, None).ok();
+                let locales = preferred_cjk_locales().join(",");
+                *matcher = crate::FontMatcher::new(target_weight, italic, Some(&locales)).ok();
             }
             matcher.as_mut()?.match_cluster(cluster).ok().flatten()
         })?;
+        let font = if is_cjk_cluster(cluster) {
+            font.with_target_weight(target_weight)
+        } else {
+            font
+        };
+        self.shape_with_fallback(font, cluster)
+    }
+
+    #[cfg(target_os = "android")]
+    fn shape_with_fallback(
+        &mut self,
+        font: crate::AndroidFont,
+        cluster: &str,
+    ) -> Option<Arc<[Positioned]>> {
         if let Some(index) = self
             .fallback
             .iter()
@@ -171,7 +227,7 @@ impl Fonts {
         let (data, bytes) = match self.fallback_files.get(font.path()) {
             Some(data) => (data.clone(), 0),
             None => font
-                .read_limited(MAX_FALLBACK_BYTES - self.fallback_bytes)
+                .read_limited(MAX_FALLBACK_BYTES.saturating_sub(self.fallback_bytes))
                 .ok()?,
         };
         let new = Face::new(font.face(data.clone()).ok()?).ok()?;
@@ -259,9 +315,12 @@ mod tests {
     #[test]
     fn caches_shaped_clusters_for_bundled_hack_face() {
         let mut fonts = Fonts::new().unwrap();
-        let hack = fonts.shape(TerminalFont::Hack, "A");
+        let hack = fonts.shape(TerminalFont::Hack, "A", false, false);
         assert_eq!(hack[0].glyph.face, 0);
         assert!(fonts.outline(hack[0].glyph).is_some());
-        assert!(Arc::ptr_eq(&hack, &fonts.shape(TerminalFont::Hack, "A")));
+        assert!(Arc::ptr_eq(
+            &hack,
+            &fonts.shape(TerminalFont::Hack, "A", false, false)
+        ));
     }
 }

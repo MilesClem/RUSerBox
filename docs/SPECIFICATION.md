@@ -33,14 +33,14 @@ dependencies, and driven by evidence.
 | Subsystem | Required | Status |
 | --- | --- | --- |
 | Language / ABI / target | Rust; `arm64-v8a` only; `aarch64-linux-android`; API 33+ | packaged |
-| Activity | NativeActivity + `android-activity`; minimal Java (IME `InputConnection`, SAF, Keystore, notifications, accessibility) | packaged |
+| Activity | NativeActivity + `android-activity`; minimal Java (IME `InputConnection`, SAF, Keystore, notifications) | packaged |
 | Build | `cargo-apk2`, `cargo-ndk`, NDK r28 Clang/LLD, SDK build-tools; `Cargo.lock` committed, `--locked` everywhere; Release builds use Fat LTO + LLVM PGO | packaged |
 | Async | Tokio | host-tested |
 | Graphics | Vulkan 1.1+ via ash, `gpu-allocator`, adaptive Dynamic Rendering (1.3 core / `VK_KHR_dynamic_rendering`) or Vulkan 1.1 `VkRenderPass` + `VkFramebuffer`, legacy barriers / `vkQueueSubmit` / binary semaphores / fences (no Synchronization2), FIFO, 2 frames in flight | host-tested (lavapipe, 1.1 & 1.3) |
-| GUI | egui 0.38 with native Vulkan 1.1+ overlay (`app/src/graphics/gui.rs`), sharing the one context and allocator | host-tested |
+| GUI | egui 0.38 with native Vulkan 1.1+ overlay (`app/src/graphics/gui.rs`, incremental sub-rect texture patching), sharing the one context and allocator | host-tested |
 | Shaders | GLSL → `glslc` → `spirv-val` (Vulkan 1.1 / SPIR-V 1.3), at build time | packaged |
 | Terminal | foot-derived Rust VT engine and cell grid; custom Vulkan renderer straight to the swapchain | host-tested |
-| Fonts | NDK Font API discovery → unified HarfRust / skrifa / read-fonts → CPU outline prep and edge coloring → GPU compute MSDF → bounded paged atlas; Hack Nerd Font Mono bundled | host-tested (bundled faces); NDK path compiled only |
+| Fonts | NDK Font API discovery (system Noto Sans CJK with configured Regular 400 / Bold 700 weights) → unified HarfRust / skrifa / read-fonts → CPU outline prep and edge coloring → GPU compute MSDF → bounded paged atlas; Hack Nerd Font Mono bundled | host-tested (bundled faces & scoring); NDK path compiled only |
 | SSH / SFTP / crypto | russh, russh-sftp, ring | host-tested (real sshd) |
 | Multiplexer | remote Zellij only | host-tested (Zellij 0.46.1) |
 | Client storage | redb native API (`5.0`), rkyv + bytecheck (little-endian, aligned, 32-bit relative offsets), record AEAD (AES-256-GCM) + HKDF, Keystore-wrapped master key | host-tested |

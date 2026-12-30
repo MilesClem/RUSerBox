@@ -5,7 +5,7 @@ use egui::{Button, Ui};
 use jni::{jni_sig, jni_str};
 
 use crate::{
-    platform::{accessibility::expose, app_lock::Prompt, jni_activity},
+    platform::{app_lock::Prompt, jni_activity},
     services::client::Client,
 };
 
@@ -104,15 +104,14 @@ impl Lock {
             Some(Ok(true)) => {
                 ui.heading("RUSerBox is locked");
                 if self.prompt.is_pending() {
-                    ui.spinner();
-                    if expose(ui.button("Cancel authentication"), "Cancel authentication").clicked()
-                    {
+                    ui.label("Waiting for Android authentication…");
+                    if ui.button("Cancel authentication").clicked() {
                         self.cancel(app);
                         self.message = None;
                     }
                 } else if self.saving.is_some() {
                     ui.label("Saving app lock settings…");
-                } else if expose(ui.button("Unlock RUSerBox"), "Unlock RUSerBox").clicked() {
+                } else if ui.button("Unlock RUSerBox").clicked() {
                     self.begin(app, Action::Unlock);
                 }
             }
@@ -125,9 +124,7 @@ impl Lock {
                 if let Some(error) = &client.error {
                     ui.label(error);
                 }
-                if !client.storage_busy()
-                    && expose(ui.button("Retry storage"), "Retry storage").clicked()
-                {
+                if !client.storage_busy() && ui.button("Retry storage").clicked() {
                     client.unlock_storage(app);
                 }
             }
@@ -154,7 +151,7 @@ impl Lock {
             self.begin(app, Action::SetPolicy(!enabled));
         }
         if self.prompt.is_pending() {
-            ui.spinner();
+            ui.label("Waiting for Android authentication…");
             if ui.button("Cancel authentication").clicked() {
                 self.cancel(app);
             }
