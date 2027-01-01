@@ -108,7 +108,7 @@ final class NativeInput extends View {
     private void showIfFocused() {
         InputMethodManager manager = manager();
         if (showPending && connection != null && hasFocus() && hasWindowFocus() && manager != null) {
-            showPending = !manager.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT);
+            showPending = !manager.showSoftInput(this, 0);
         }
     }
 

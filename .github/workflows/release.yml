@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Verify release tag matches app version
@@ -39,16 +39,16 @@ jobs:
           pins="$(python3 scripts/android.py toolchain jdk_distribution jdk_version)"
           read -r distribution version <<< "$pins"
           printf 'distribution=%s\nversion=%s\n' "$distribution" "$version" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: ${{ steps.jdk.outputs.distribution }}
           java-version: ${{ steps.jdk.outputs.version }}
       - name: Install Android SDK, NDK, and Cargo Android tools
         run: |
-          pins="$(python3 scripts/android.py toolchain compile_sdk ndk_compat_sdk build_tools ndk cargo_apk2 cargo_ndk rust_android_target)"
-          read -r compile_sdk ndk_compat_sdk build_tools ndk cargo_apk2 cargo_ndk android_target <<< "$pins"
+          pins="$(python3 scripts/android.py toolchain compile_sdk build_tools ndk cargo_apk2 cargo_ndk rust_android_target)"
+          read -r compile_sdk build_tools ndk cargo_apk2 cargo_ndk android_target <<< "$pins"
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "platforms;android-$compile_sdk" "platforms;android-$ndk_compat_sdk" \
+            "platforms;android-$compile_sdk" \
             "build-tools;$build_tools" "ndk;$ndk"
           printf 'ANDROID_NDK_HOME=%s\n' "$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
           rustup target add "$android_target"
@@ -84,7 +84,7 @@ jobs:
             pgo_args=(--pgo auto --pgo-profile "$pgo_path")
           fi
           python3 scripts/android.py build --profile release --offline "${pgo_args[@]}" --out-dir dist
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ruserbox-android-release
           path: dist/
@@ -93,7 +93,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
@@ -101,7 +101,7 @@ jobs:
       - name: Build stripped Fat LTO + PGO Linux x86_64 Monitor binary
         run: |
           python3 scripts/android.py build-monitor --pgo auto --out-dir dist-monitor
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ruserbox-monitor-release
           path: dist-monitor/
@@ -111,7 +111,7 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_release == true
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: ruserbox-*-release
           merge-multiple: true

@@ -1,8 +1,4 @@
-//! Writes the Monitor metrics fixture used by `tests/metrics_fixture.rs`.
-//!
-//! `tests/fixtures/monitor-metrics-v2.redb` was written by this program
-//! at the Stage I baseline (`10f29cb`). Do not overwrite it with newer code;
-//! add a new fixture under a new name instead.
+//! Writes the Monitor metrics v3 fixture used by `tests/metrics_fixture.rs`.
 //!
 //! Usage: `cargo run -p ruserbox-monitor --example metrics_fixture -- <new path>`
 

@@ -8,26 +8,26 @@ publish = false
 [dependencies]
 redb.workspace = true
 rkyv.workspace = true
-thiserror = "2"
-tempfile = "3"
+thiserror = "2.0.30"
+tempfile = "3.27"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-anyhow = "1"
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
-futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
-hex = "0.4"
+anyhow = "1.0.106"
+chrono = { version = "0.4.46", default-features = false, features = ["clock"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+hex = "0.4.3"
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["tokio"] }
-libc = "0.2"
-ring = "0.17"
+libc = "0.2.192"
+ring = "0.17.14"
 ruserbox-protocol = { path = "../crates/protocol" }
 ruserbox-remote = { path = "../crates/remote" }
 rustls.workspace = true
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.158"
+tokio = { version = "1.55", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls.workspace = true
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 toml_edit.workspace = true
-zeroize = "1"
+zeroize = "1.9.2"

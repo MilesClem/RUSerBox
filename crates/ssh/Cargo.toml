@@ -6,8 +6,8 @@ license = "AGPL-3.0-only"
 publish = false
 
 [dependencies]
-ring = "0.17"
-russh = { version = "0.67", default-features = false, features = [
+ring = "0.17.14"
+russh = { version = "0.67.1", default-features = false, features = [
     "ring",
     "cipher-aes-ctr",
     "cipher-aes-gcm",
@@ -19,7 +19,7 @@ russh = { version = "0.67", default-features = false, features = [
     "key-encryption",
 ] }
 russh-sftp = { version = "4.0", default-features = false, features = ["raw-string"] }
-thiserror = "2"
-tokio = { version = "1", features = ["net", "sync", "time", "rt", "io-util", "macros"] }
-tokio-util = { version = "0.7", features = ["rt"] }
-zeroize = "1"
+thiserror = "2.0.30"
+tokio = { version = "1.55", features = ["net", "sync", "time", "rt", "io-util", "macros"] }
+tokio-util = { version = "0.7.20", features = ["rt"] }
+zeroize = "1.9.2"

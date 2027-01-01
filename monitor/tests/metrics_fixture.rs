@@ -1,5 +1,5 @@
-//! Opens the Monitor metrics database written at the Stage I baseline
-//! (`10f29cb`) by `examples/metrics_fixture.rs` and checks its history.
+//! Opens the Monitor metrics v3 database fixture written by
+//! `examples/metrics_fixture.rs` and checks its history.
 //! Tests work on a copy; the committed file is never written.
 
 use std::{num::NonZeroU64, path::Path};
@@ -10,7 +10,7 @@ const BASE_MS: i64 = 1_760_000_000_000;
 
 fn copy() -> (tempfile::TempDir, std::path::PathBuf) {
     let source =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/monitor-metrics-v2.redb");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/monitor-metrics-v3.redb");
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("metrics.redb");
     std::fs::copy(source, &path).unwrap();

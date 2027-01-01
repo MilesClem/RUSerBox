@@ -143,77 +143,23 @@ impl MetricsStore {
 
     pub fn open(path: &Path, max_stretches: NonZeroU64) -> Result<Self, Error> {
         validate_regular_file(path)?;
-        let mut db_file = contain(|| metrics_builder().open(path).map_err(db))?;
-        let schema_version = contain(|| {
+        let db_file = contain(|| metrics_builder().open(path).map_err(db))?;
+        contain(|| {
             let tx = db_file.begin_read().map_err(db)?;
             let meta = tx.open_table(METADATA).map_err(db)?;
             let schema = meta.get("schema").map_err(db)?.map(|value| value.value());
-            let version = match schema {
-                Some(v @ (1 | 2 | SCHEMA)) => v,
-                _ => return Err(Error::Version),
-            };
+            if schema != Some(SCHEMA) {
+                return Err(Error::Version);
+            }
             longest_stretch(&meta)?;
             let primary = tx.open_table(STRETCHES).map_err(db)?;
             let by_end = tx.open_table(BY_END).map_err(db)?;
             if primary.len().map_err(db)? != by_end.len().map_err(db)? {
                 return Err(Error::InconsistentIndex);
             }
-            if version >= 2 {
-                tx.open_table(SAMPLES).map_err(db)?;
-            }
-            Ok(version)
+            tx.open_table(SAMPLES).map_err(db)?;
+            Ok(())
         })?;
-        if schema_version < SCHEMA {
-            let stripped = contain(|| {
-                let tx = begin_durable_write(&db_file)?;
-                let removed_legacy;
-                {
-                    tx.open_table(SAMPLES).map_err(db)?;
-                    let mut primary = tx.open_table(STRETCHES).map_err(db)?;
-                    let mut by_end = tx.open_table(BY_END).map_err(db)?;
-                    let mut legacy_keys = Vec::new();
-                    let mut longest = 0i64;
-                    for entry in primary.iter().map_err(db)? {
-                        let (key, record) = entry.map_err(db)?;
-                        let (start_ms, kind, device) = key.value();
-                        let end_ms = archive::decode_end_ms(record.value())?;
-                        if end_ms < start_ms {
-                            return Err(Error::InconsistentIndex);
-                        }
-                        if matches!(kind, 1 | 2) {
-                            longest = longest.max(end_ms.saturating_sub(start_ms));
-                        } else {
-                            legacy_keys.push((end_ms, start_ms, kind, device.to_owned()));
-                        }
-                    }
-                    removed_legacy = legacy_keys.len();
-                    for (end_ms, start_ms, kind, device) in &legacy_keys {
-                        primary
-                            .remove((*start_ms, *kind, device.as_str()))
-                            .map_err(db)?;
-                        if by_end
-                            .remove((*end_ms, *start_ms, *kind, device.as_str()))
-                            .map_err(db)?
-                            .is_none()
-                        {
-                            return Err(Error::InconsistentIndex);
-                        }
-                    }
-                    let mut meta = tx.open_table(METADATA).map_err(db)?;
-                    meta.insert(
-                        "longest_stretch_ms",
-                        longest.min(MAX_STRETCH_DURATION_MS) as u64,
-                    )
-                    .map_err(db)?;
-                    meta.insert("schema", SCHEMA).map_err(db)?;
-                }
-                tx.commit().map_err(db)?;
-                Ok(removed_legacy)
-            })?;
-            if stripped > 0 {
-                let _ = contain(|| db_file.compact(CompactionMode::Balanced).map_err(db));
-            }
-        }
         Ok(Self {
             db: RwLock::new(db_file),
             max_stretches,
@@ -489,41 +435,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn opening_schema_one_adds_aggregate_table_and_preserves_detail() {
+    fn opening_older_schema_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("history.redb");
         let limit = NonZeroU64::new(10).unwrap();
-        let store = MetricsStore::create(&path, limit).unwrap();
-        let reading = Reading::Mount {
-            used_bytes: 1_024,
-            total_bytes: 4_096,
-        };
-        store
-            .store_batch(&[Stretch {
-                start_ms: 15,
-                end_ms: 30,
-                device: "/".into(),
-                reading: reading.clone(),
-            }])
-            .unwrap();
-        store
-            .with_write_tx(|tx| {
-                tx.delete_table(SAMPLES).map_err(db)?;
-                tx.open_table(METADATA)
-                    .map_err(db)?
-                    .insert("schema", 1)
-                    .map_err(db)?;
-                tx.commit().map_err(db)
-            })
-            .unwrap();
-        drop(store);
-        let store = MetricsStore::open(&path, limit).unwrap();
-        assert_eq!(store.oldest_sample().unwrap(), None);
-        let query = HistoryQuery::new(0, 100, 100, &[0]).unwrap();
-        assert_eq!(
-            store.history(query).unwrap()[0].readings,
-            [("/".into(), reading)],
-        );
+        for legacy_schema in [1u64, 2u64] {
+            let store = MetricsStore::create(&path, limit).unwrap();
+            store
+                .with_write_tx(|tx| {
+                    tx.open_table(METADATA)
+                        .map_err(db)?
+                        .insert("schema", legacy_schema)
+                        .map_err(db)?;
+                    tx.commit().map_err(db)
+                })
+                .unwrap();
+            drop(store);
+            assert!(matches!(
+                MetricsStore::open(&path, limit),
+                Err(Error::Version)
+            ));
+            std::fs::remove_file(&path).unwrap();
+        }
     }
 
     #[test]

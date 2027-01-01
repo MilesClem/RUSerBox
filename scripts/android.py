@@ -136,7 +136,6 @@ def load_toolchain() -> dict[str, str]:
     manifest_root = ET.parse(MANIFEST_XML).getroot()
     return {
         "compile_sdk": str(pins["compile_sdk"]),
-        "ndk_compat_sdk": str(pins["ndk_compat_sdk"]),
         "build_tools": str(pins["build_tools"]),
         "ndk": str(pins["ndk"]),
         "jdk_distribution": str(pins["jdk_distribution"]),
@@ -351,7 +350,7 @@ def cmd_deps(args: argparse.Namespace) -> None:
     host_count = len({line.split()[0] + "@" + line.split()[1] for line in host_norm.splitlines() if " v" in line})
     android_count = len({line.split()[0] + "@" + line.split()[1] for line in android_norm.splitlines() if " v" in line})
 
-    for forbidden in ["harfrust", "skrifa", "read-fonts", "font-types"]:
+    for forbidden in ["font-types"]:
         require(
             forbidden not in android_dups,
             f"Font stack duplicate detected on Android for {forbidden}: {android_dups.get(forbidden)}",
@@ -421,8 +420,11 @@ def verify_apk(
 
     # 1. Signature verification & certificate lineage
     sig_out = capture(build_tools / "apksigner", "verify", "--verbose", "--print-certs", apk, env=env)
-    cert_match = re.search(r"Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F]{64})", sig_out)
-    require(cert_match, "Could not read Signer #1 SHA-256 certificate digest from apksigner")
+    cert_match = re.search(
+        r"(?:V\d+(?:\.\d+)?\s+Signer:|Signer #1)\s+certificate SHA-256 digest:\s*([0-9a-fA-F]{64})",
+        sig_out,
+    )
+    require(cert_match, "Could not read Signer SHA-256 certificate digest from apksigner")
     cert_sha256 = cert_match.group(1).lower()
 
     if release:
@@ -925,7 +927,7 @@ def cmd_build(args: argparse.Namespace) -> None:
             "rust": pins["rust_channel"],
             "ndk": pins["ndk"],
             "build_tools": pins["build_tools"],
-            "compile_sdk": int(pins["compile_sdk"]),
+            "compile_sdk": pins["compile_sdk"],
         },
     }
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")

@@ -7,7 +7,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="36" />
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="37" />
     <uses-feature android:name="android.hardware.vulkan.version"
         android:version="0x00401000" android:required="true" />
 

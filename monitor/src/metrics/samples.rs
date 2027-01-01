@@ -84,15 +84,6 @@ pub struct HistoryPoint {
     pub detail: Vec<(String, Reading)>,
 }
 
-/// Legacy v1 layout (10 measurements including temperature & battery) kept for
-/// backwards-compatible reads of existing v2 Monitor databases.
-#[derive(Archive, Deserialize, Serialize)]
-struct AggregateV1 {
-    measurements: [Option<f64>; 10],
-    network_bytes: Option<[u64; 2]>,
-    diskio_bytes: Option<[u64; 2]>,
-}
-
 #[derive(Archive, Deserialize, Serialize)]
 struct AggregateV2 {
     /// CPU, memory, disk, swap, network RX/TX, disk read/write.
@@ -110,36 +101,16 @@ fn encode(sample: Aggregate) -> Result<Vec<u8>, Error> {
         diskio_bytes: sample.diskio_bytes,
     })
     .map_err(|_| Error::Archive)?;
-    archive::wrap_version(MAGIC, archive::VERSION_V2, &archived)
+    archive::wrap(MAGIC, &archived)
 }
 
 fn decode(stored: &[u8]) -> Result<Aggregate, Error> {
-    let (version, aligned) = archive::unwrap_version(MAGIC, stored)?;
-    let (measurements, network_bytes, diskio_bytes) = match version {
-        archive::VERSION_V2 => {
-            let stored = rkyv::from_bytes::<AggregateV2, rancor::Error>(&aligned)
-                .map_err(|_| Error::Archive)?;
-            (
-                stored.measurements,
-                stored.network_bytes,
-                stored.diskio_bytes,
-            )
-        }
-        archive::VERSION_V1 => {
-            let stored = rkyv::from_bytes::<AggregateV1, rancor::Error>(&aligned)
-                .map_err(|_| Error::Archive)?;
-            let m = stored.measurements;
-            (
-                [m[0], m[1], m[2], m[3], m[6], m[7], m[8], m[9]],
-                stored.network_bytes,
-                stored.diskio_bytes,
-            )
-        }
-        _ => return Err(Error::Version),
-    };
-    let mut sample = Aggregate::from_measurements(measurements)?;
-    sample.network_bytes = network_bytes;
-    sample.diskio_bytes = diskio_bytes;
+    let aligned = archive::unwrap(MAGIC, stored)?;
+    let stored =
+        rkyv::from_bytes::<AggregateV2, rancor::Error>(&aligned).map_err(|_| Error::Archive)?;
+    let mut sample = Aggregate::from_measurements(stored.measurements)?;
+    sample.network_bytes = stored.network_bytes;
+    sample.diskio_bytes = stored.diskio_bytes;
     Ok(sample)
 }
 
@@ -320,40 +291,5 @@ mod tests {
             }),
             Err(Error::InvalidSample)
         ));
-    }
-
-    #[test]
-    fn decodes_legacy_v1_aggregate_by_dropping_temp_and_battery() {
-        let legacy = AggregateV1 {
-            measurements: [
-                Some(25.0),
-                Some(50.0),
-                Some(75.0),
-                Some(10.0),
-                Some(55.5),
-                Some(88.0),
-                Some(1024.0),
-                Some(2048.0),
-                Some(4096.0),
-                Some(8192.0),
-            ],
-            network_bytes: Some([10, 20]),
-            diskio_bytes: Some([30, 40]),
-        };
-        let bytes = rkyv::to_bytes::<rancor::Error>(&legacy).unwrap();
-        let envelope = archive::wrap_version(MAGIC, archive::VERSION_V1, &bytes).unwrap();
-        assert_eq!(
-            decode(&envelope).unwrap(),
-            Aggregate {
-                cpu_percent: 25.0,
-                memory_percent: 50.0,
-                disk_percent: 75.0,
-                swap_percent: Some(10.0),
-                network_bytes: Some([10, 20]),
-                network_rate: [Some(1024.0), Some(2048.0)],
-                diskio_bytes: Some([30, 40]),
-                diskio_rate: [Some(4096.0), Some(8192.0)],
-            }
-        );
     }
 }

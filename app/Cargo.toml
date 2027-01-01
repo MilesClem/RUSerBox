@@ -16,14 +16,14 @@ ruserbox-remote = { path = "../crates/remote" }
 ruserbox-ssh = { path = "../crates/ssh" }
 ruserbox-storage = { path = "../crates/storage" }
 ruserbox-terminal = { path = "../crates/terminal" }
-tokio = { version = "1", features = ["macros", "sync", "time"] }
+tokio = { version = "1.55", features = ["macros", "sync", "time"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = { version = "0.6.2", features = ["native-activity"] }
 ash = { version = "0.38", default-features = false, features = ["loaded", "std"] }
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+chrono = { version = "0.4.46", default-features = false, features = ["std"] }
 egui = { version = "0.38.1", default-features = false, features = ["default_fonts"] }
-getrandom = "0.4"
+getrandom = "0.4.4"
 gpu-allocator = { version = "0.28", default-features = false, features = ["std", "vulkan"] }
 http-body-util.workspace = true
 hyper = { workspace = true, features = ["client", "http1"] }
@@ -32,17 +32,17 @@ jni = "0.22.5"
 ndk-sys = "0.6"
 ruserbox-fonts = { path = "../crates/fonts" }
 ruserbox-protocol = { path = "../crates/protocol" }
-ring = "0.17"
-rustix = { version = "1", features = ["fs"] }
+ring = "0.17.14"
+rustix = { version = "1.1.7", features = ["fs"] }
 rustls.workspace = true
-serde = "1"
-serde_json = "1"
-tempfile = "3"
-tokio = { version = "1", features = ["fs", "net", "rt-multi-thread"] }
+serde = "1.0.230"
+serde_json = "1.0.158"
+tempfile = "3.27"
+tokio = { version = "1.55", features = ["fs", "net", "rt-multi-thread"] }
 tokio-rustls.workspace = true
 toml_edit.workspace = true
-webpki-roots = "1"
-zeroize = "1"
+webpki-roots = "1.0.12"
+zeroize = "1.9.2"
 
 [dev-dependencies]
 ash = { version = "0.38", default-features = false, features = ["loaded", "std", "debug"] }
@@ -52,13 +52,13 @@ egui = { version = "0.38.1", default-features = false, features = ["default_font
 gpu-allocator = { version = "0.28", default-features = false, features = ["std", "vulkan"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-getrandom = "0.4"
+getrandom = "0.4.4"
 ruserbox-fonts = { path = "../crates/fonts" }
 x11-dl = "2.21"
-tempfile = "3"
-tokio = { version = "1", features = ["macros", "net", "rt", "rt-multi-thread", "time"] }
+tempfile = "3.27"
+tokio = { version = "1.55", features = ["macros", "net", "rt", "rt-multi-thread", "time"] }
 toml_edit.workspace = true
-zeroize = "1"
+zeroize = "1.9.2"
 
 [package.metadata.android]
 package = "dev.milesarch.ruserbox"
@@ -70,7 +70,7 @@ manifest_override = "AndroidManifest.xml"
 
 [package.metadata.android.sdk]
 min_sdk_version = 33
-target_sdk_version = 36
+target_sdk_version = 37
 
 [[package.metadata.android.application.activity]]
 name = "dev.milesarch.ruserbox.NativeClientActivity"

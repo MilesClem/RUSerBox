@@ -14,7 +14,7 @@ fn budget() -> NonZeroU64 {
 }
 
 fn fixture() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/monitor-metrics-v2.redb")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/monitor-metrics-v3.redb")
 }
 
 fn aggregate(n: i64) -> Aggregate {

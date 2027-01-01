@@ -158,7 +158,7 @@ fn snapshot(
             }
         })
         .collect::<Vec<_>>();
-    let cpu_usage_percent = (measured_cores > 0).then(|| usage_sum / measured_cores as f32);
+    let cpu_usage_percent = (measured_cores > 0).then_some(usage_sum / measured_cores as f32);
     let at = Utc::now();
     let timestamp = at.to_rfc3339();
     let name = now.host.as_deref().unwrap_or("Monitor");

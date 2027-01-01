@@ -17,7 +17,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       RUST_TEST_THREADS: '2'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
@@ -50,17 +50,17 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      ALPINE_ROOTFS: alpine-minirootfs-3.22.8-x86_64.tar.gz
-      ALPINE_ROOTFS_SHA256: 2d7f46af9b7e86ad64ebeba3fe9b75b62dd5b259e708afb2ab21268f627696e5
+      ALPINE_ROOTFS: alpine-minirootfs-3.25.1-x86_64.tar.gz
+      ALPINE_ROOTFS_SHA256: b1382140c8e6c1b83d2aa7a1e2f1ea96d049110e9e75f79ea64af63ec0fa5a53
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install "$(python3 scripts/android.py toolchain rust_channel)" --profile minimal --no-self-update
       - name: Prepare the Alpine root
         run: |
-          curl -fsSLO "https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/x86_64/$ALPINE_ROOTFS"
+          curl -fsSLO "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/$ALPINE_ROOTFS"
           echo "$ALPINE_ROOTFS_SHA256  $ALPINE_ROOTFS" | sha256sum -c -
           root="$RUNNER_TEMP/alpine-root"
           sudo mkdir "$root"
@@ -80,7 +80,7 @@ jobs:
     env:
       CARGO_PROFILE_DEV_DEBUG: '0'
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
@@ -91,16 +91,16 @@ jobs:
           pins="$(python3 scripts/android.py toolchain jdk_distribution jdk_version)"
           read -r distribution version <<< "$pins"
           printf 'distribution=%s\nversion=%s\n' "$distribution" "$version" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: ${{ steps.jdk.outputs.distribution }}
           java-version: ${{ steps.jdk.outputs.version }}
       - name: Install Android SDK, NDK, and Cargo Android tools
         run: |
-          pins="$(python3 scripts/android.py toolchain compile_sdk ndk_compat_sdk build_tools ndk cargo_apk2 cargo_ndk rust_android_target)"
-          read -r compile_sdk ndk_compat_sdk build_tools ndk cargo_apk2 cargo_ndk android_target <<< "$pins"
+          pins="$(python3 scripts/android.py toolchain compile_sdk build_tools ndk cargo_apk2 cargo_ndk rust_android_target)"
+          read -r compile_sdk build_tools ndk cargo_apk2 cargo_ndk android_target <<< "$pins"
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-            "platforms;android-$compile_sdk" "platforms;android-$ndk_compat_sdk" \
+            "platforms;android-$compile_sdk" \
             "build-tools;$build_tools" "ndk;$ndk"
           printf 'ANDROID_NDK_HOME=%s\n' "$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
           rustup target add "$android_target"
@@ -111,7 +111,7 @@ jobs:
         run: |
           python3 scripts/android.py check --offline
           python3 scripts/android.py build --profile debug --offline --out-dir dist
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ruserbox-debug-apk
           path: dist/

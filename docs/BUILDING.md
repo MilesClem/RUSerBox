@@ -11,10 +11,10 @@ tools with `RUSERBOX_GLSLC` and `RUSERBOX_SPIRV_VAL` if needed.
 [Rust pins](../rust-toolchain.toml) · [Android pins](../app/toolchain.toml)
 
 ```bash
-pins="$(python3 scripts/android.py toolchain compile_sdk ndk_compat_sdk build_tools ndk cargo_apk2 cargo_ndk)"
-read -r compile_sdk ndk_compat_sdk build_tools ndk cargo_apk2 cargo_ndk <<< "$pins"
+pins="$(python3 scripts/android.py toolchain compile_sdk build_tools ndk cargo_apk2 cargo_ndk)"
+read -r compile_sdk build_tools ndk cargo_apk2 cargo_ndk <<< "$pins"
 yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
-  "platforms;android-$compile_sdk" "platforms;android-$ndk_compat_sdk" \
+  "platforms;android-$compile_sdk" \
   "build-tools;$build_tools" "ndk;$ndk"
 rustup target add aarch64-linux-android
 rustup component add llvm-tools
